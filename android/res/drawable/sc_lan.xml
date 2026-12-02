@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分享快捷方式图标 —— 分享到局域网 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#2EA36B"
+        android:pathData="M10,4h28a6,6 0 0 1 6,6v28a6,6 0 0 1 -6,6H10a6,6 0 0 1 -6,-6V10a6,6 0 0 1 6,-6z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M13,23a15,15 0 0 1 22,0"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3.2" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M18,28.5a9,9 0 0 1 12,0"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M24,34m-3,0a3,3 0 1 0 6,0a3,3 0 1 0 -6,0"/>
+</vector>

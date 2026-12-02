@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 拾光机图标底色 · 暮色霞光（方案 13） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:type="linear"
+        android:angle="315"
+        android:startColor="#FF8B2E63"
+        android:centerColor="#FFE85A0C"
+        android:endColor="#FFF59E0B" />
+</shape>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏「自动化」槽位 —— 播放三角 + 任务列表 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M4,6.5h9M4,12h9M4,17.5h6"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:fillColor="#00000000" />
+    <path android:pathData="M15.5,9.3 L20,12 L15.5,14.7 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

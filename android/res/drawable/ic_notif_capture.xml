@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 采集开关：圆环内的「暂停双竖杠 + 播放三角」，一眼对应暂停 / 恢复采集。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12,3.4 A8.6,8.6 0 1,1 12,20.6 A8.6,8.6 0 1,1 12,3.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M8.4,9 L8.4,15 M10.7,9 L10.7,15"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M13.1,9 L16.7,12 L13.1,15 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

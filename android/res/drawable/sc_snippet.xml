@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分享快捷方式图标 —— 存入摘要集 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#12B5A5"
+        android:pathData="M10,4h28a6,6 0 0 1 6,6v28a6,6 0 0 1 -6,6H10a6,6 0 0 1 -6,-6V10a6,6 0 0 1 6,-6z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M14,15h20v4H14zM14,22h20v4H14zM14,29h12v4H14z"/>
+</vector>

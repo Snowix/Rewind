@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">拾光机</string>
+    <string name="acc_label">拾光机 · 输入记录</string>
+    <string name="acc_desc">开启后，拾光机会在本机记录你在各应用中输入过的文字及其逐帧变化，方便日后搜索与回放。记录只保存在这台设备上，不会上传到任何服务器。你可以随时暂停采集、忽略指定应用或清除全部记录。</string>
+    <string name="acc_summary"></string>
+    <string name="notify_label">拾光机 · 通知归档</string>
+    <string name="notify_desc">开启后，拾光机会在本机保存通知的标题与正文并分类归档，方便查找验证码与重要消息。内容不会上传。</string>
+    <string name="cancel">取消</string>
+    <string name="ok">确定</string>
+</resources>

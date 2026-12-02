@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 拾光机品牌（奶油反转·深琥珀笔画）· 旧版关于页 #i-rewind 原样放大（回溯光环 + 回退箭头 + 中心光点 + 四向刻度）。
+     与 Web #i-rewind 同构；笔画改为深琥珀，配 ic_launcher_bg_mist 的奶油底。
+     108dp 视图，整体缩到安全区内（图形外缘半径 <= 30），桌面圆角遮罩下箭头完整。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 回溯光环（右上缺口） -->
+    <path
+        android:pathData="M80.568,54A26.568,26.568 0 1 1 71.172,33.588"
+        android:strokeColor="#FFB45309"
+        android:strokeWidth="5.994"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- 缺口处的回退箭头 -->
+    <path
+        android:pathData="M80.568,26.46V43.308H63.72"
+        android:strokeColor="#FFB45309"
+        android:strokeWidth="5.994"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- 四向刻度（减淡） -->
+    <path
+        android:pathData="M54,33.264V40.392M54,67.608V74.736M33.264,54H40.392M67.608,54H74.736"
+        android:strokeColor="#FFB45309"
+        android:strokeAlpha="0.5"
+        android:strokeWidth="5.994"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- 中心光点 -->
+    <path
+        android:pathData="M54,47.52A6.48,6.48 0 1 0 54,60.48A6.48,6.48 0 1 0 54,47.52"
+        android:fillColor="#FFB45309" />
+</vector>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 拾光机图标底色 · 虫洞靛青（方案 15） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:type="radial"
+        android:centerX="0.5"
+        android:centerY="0.5"
+        android:gradientRadius="78dp"
+        android:startColor="#FF1B6E8C"
+        android:centerColor="#FF67E8F9"
+        android:endColor="#FF0F5A75" />
+</shape>

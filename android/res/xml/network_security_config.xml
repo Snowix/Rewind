@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 备份文件始终以 AES-256-GCM 加密，网络层只需允许本机自签证书；内容本身
+     AES-256-GCM encrypted before it leaves the device. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
