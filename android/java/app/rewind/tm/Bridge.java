@@ -28,6 +28,22 @@ public final class Bridge {
         mCtx = a.getApplicationContext();
         sAppCtx = mCtx;
         mWeb = w;
+        /* Shizuku 授权对话框是异步的：点完「允许」再把结果回投网页层。 */
+        sShizukuEvent = (granted, status) -> a.runOnUiThread(() -> mWeb.evaluateJavascript(
+                "window.TM_APP && TM_APP.shizukuResult && TM_APP.shizukuResult("
+                        + granted + "," + JSONObject.quote(status == null ? "" : status) + ")", null));
+    }
+
+    /** Shizuku 授权结果回投。 */
+    public interface ShizukuHook { void onResult(boolean granted, String status); }
+    public static volatile ShizukuHook sShizukuEvent;
+    public static void shizukuEvent(boolean granted, String status) {
+        /* 刚拿到授权时立刻绑定 shell 剪贴板服务，否则要等下一次复制才绑定，第一条会漏。 */
+        if (granted && sAppCtx != null) {
+            try { ClipboardShizuku.start(sAppCtx); } catch (Throwable ignored) { }
+        }
+        ShizukuHook h = sShizukuEvent;
+        if (h != null) try { h.onResult(granted, status); } catch (Throwable ignored) { }
     }
 
     private static String ok() { return "{\"ok\":true}"; }
@@ -38,6 +54,14 @@ public final class Bridge {
     private static String fail(String msg) {
         try { return new JSONObject().put("ok", false).put("msg", msg).toString(); }
         catch (Exception e) { return "{\"ok\":false}"; }
+    }
+    /** 后台线程做完的 HTTP 操作把结果回投给网页 toast。 */
+    private void async(String name, boolean success, String msg) {
+        String js = "window.TM_ANDROID && TM_ANDROID.onAsync && TM_ANDROID.onAsync("
+                + JSONObject.quote(name) + "," + success + ","
+                + JSONObject.quote(msg == null ? "" : msg) + ")";
+        try { mActivity.runOnUiThread(() -> mWeb.evaluateJavascript(js, null)); }
+        catch (Throwable ignored) { }
     }
     private static long num(String s, String prefix) {
         if (s == null || !s.startsWith(prefix)) return -1L;
@@ -129,8 +153,13 @@ public final class Bridge {
             o.put("vaultBrowserLabels", Prefs.vaultBrowserLabels(mCtx));
             o.put("serviceAlive", StenographerService.serviceAlive());
             o.put("postNotif", NotifRestore.canPost(mCtx));
-            /* AI 是否配好由「当前供应商」决定，前端据此点亮「生成摘要」 */
             /* SyncClipboard 状态行 + 应用启动即按设置启停轮询。 */
+            o.put("sc", SyncClipboard.status(mCtx));
+            /* Shizuku：授权后剪切板走 shell 进程读取，后台复制也能记录。 */
+            o.put("shizuku", ShizukuShell.status(mCtx));
+            o.put("shizukuGranted", ShizukuShell.granted());
+            o.put("shizukuAlive", ShizukuShell.aliveFast());
+            o.put("shizukuInstalled", ShizukuShell.installed(mCtx));
             return o.toString();
         } catch (Exception e) { return "{}"; }
     }
@@ -158,7 +187,12 @@ public final class Bridge {
             String palAfter = afterS == null ? "" : afterS.optString("palette", "");
             Prefs.applyPause(mCtx);
             CleanupScheduler.schedule(mCtx);
-            /* 改了 SyncClipboard 开关 / 地址 / 间隔，轮询要立刻重排。 */
+            /* 改了 SyncClipboard 开关 / 地址 / 间隔，轮询要立刻重排；
+               常驻通知栏开关变化后立刻拉起或停掉前台服务。 */
+            SyncClipboard.configure(mCtx);
+            QuickService.sync(mCtx);
+            /* 刚打开常驻通知栏时立刻申请通知权限，不必等下次回到应用。 */
+            mActivity.runOnUiThread(mActivity::ensureNotifPermission);
             mActivity.applySecure();
             mActivity.applyRecents();
             JSONObject s = new JSONObject(json);
@@ -208,13 +242,14 @@ public final class Bridge {
     /** 只开放「时光轴 / 通知笺 / 摘要集 / 应用管理 / 洞察 / 关于」相关的底层能力。 */
     private static boolean allowedAction(String n) {
         if (n == null) return false;
-        if (n.startsWith("record.") || n.startsWith("snippet.") || n.startsWith("notify.")
-                || n.startsWith("app.") || n.startsWith("apps.") || n.startsWith("auth.")
+        if (n.startsWith("clip.") || n.startsWith("record.") || n.startsWith("snippet.") || n.startsWith("notify.")
+                || n.startsWith("sc.") || n.startsWith("shizuku.") || n.startsWith("app.") || n.startsWith("apps.") || n.startsWith("auth.")
                 || n.startsWith("lock.") || n.startsWith("cleanup.") || n.startsWith("log."))
             return true;
         switch (n) {
             case "vault.clearPin": case "data.clearAll": case "cache.clear":
             case "export": case "import": case "import.text": case "clip.copy":
+            case "share.text":
             case "image.saveAsset": case "open.url": case "status":
                 return true;
             default:
@@ -289,6 +324,85 @@ public final class Bridge {
 
             /* ---- clipboard ---- */
             case "clip.copy": return setClipboard(a.optString("text", ""));
+            /* 剪切板多选「合并分享」：拼好的文本交给系统分享面板。 */
+            case "share.text": {
+                String text = a.optString("text", "");
+                if (text.isEmpty()) return fail("没有可分享的内容");
+                mActivity.runOnUiThread(() -> mActivity.shareText(text, "分享剪切板内容"));
+                return ok("正在打开分享");
+            }
+            case "clip.readCurrent": {
+                String before = s.payload(mCtx);
+                StenographerService.captureClipboardNow(mCtx);
+                return before.equals(s.payload(mCtx)) ? fail("剪切板没有新内容，或系统限制了后台读取")
+                        : ok("已保存剪切板内容");
+            }
+            case "clip.deleteMany": {
+                JSONArray ids = a.optJSONArray("ids");
+                int n = 0;
+                if (ids != null) for (int i = 0; i < ids.length(); i++) {
+                    long id = num(ids.optString(i), "c");
+                    if (id > 0) { s.deleteClip(id); n++; }
+                }
+                return ok("已删除 " + n + " 条");
+            }
+            case "clip.add": {
+                String ct = a.optString("text", "");
+                long cid = s.addClip(ct, System.currentTimeMillis());
+                if (cid > 0 && !ct.trim().isEmpty()) {
+                    try { SyncClipboard.onLocalClip(mCtx, ct.trim()); } catch (Throwable ignored) { }
+                    try {
+                        mCtx.sendBroadcast(new android.content.Intent(
+                                StenographerService.ACTION_RECORDS_CHANGED)
+                                .putExtra(StenographerService.EXTRA_CATS, "clipboard")
+                                .setPackage(mCtx.getPackageName()));
+                    } catch (Throwable ignored) { }
+                }
+                return ok();
+            }
+            case "clip.open": case "clip.upload": case "clip.download": {
+                long cid = num(a.optString("id", ""), "c");
+                if (cid <= 0) return fail("剪切板记录不存在");
+                String msg = "clip.open".equals(name) ? ClipItems.open(mCtx, cid)
+                        : "clip.upload".equals(name) ? ClipItems.upload(mCtx, cid)
+                        : ClipItems.download(mCtx, cid);
+                if (msg != null && (msg.startsWith("!") || msg.contains("失败")
+                        || msg.contains("不在本机") || msg.contains("关着"))) return fail(msg);
+                return ok(msg == null || msg.isEmpty() ? "已处理" : msg);
+            }
+            case "clip.edit": {
+                long cid = num(a.optString("id", ""), "c");
+                if (cid <= 0) return fail("剪切板记录不存在");
+                s.updateClip(cid, a.optString("text", ""));
+                return ok("已保存修改");
+            }
+            case "clip.pin": {
+                long id = num(a.optString("id"), "c");
+                if (id > 0) s.setClipPin(id, a.optBoolean("on"));
+                return ok();
+            }
+            case "clip.group": {
+                long id = num(a.optString("id"), "c");
+                if (id <= 0) return fail("剪切板记录不存在");
+                s.setClipGroup(id, a.optString("group", ""));
+                return ok("已分组");
+            }
+            case "clip.groupClear": {
+                int n = s.clearClipGroup(a.optString("group", ""));
+                return ok("已移出分组 " + n + " 条");
+            }
+            case "clip.delete": {
+                long id = num(a.optString("id"), "c");
+                if (id > 0) s.deleteClip(id);
+                return ok();
+            }
+            case "clip.clear": return ok("已清空 " + s.clearClips(false) + " 条剪切板记录");
+            case "clip.toSnippet": {
+                long id = num(a.optString("id"), "c");
+                String t = id > 0 ? s.clipText(id) : "";
+                if (!t.isEmpty()) s.addSnippet(t, "收集");
+                return ok();
+            }
             case "snippet.add": s.addSnippet(a.optString("text", ""), a.optString("group", "")); return ok();
             case "snippet.update": {
                 long id = num(a.optString("id"), "s");
@@ -372,6 +486,34 @@ public final class Bridge {
                 } catch (Throwable t) { return ok(); }
             }
 
+            /* ---- SyncClipboard：HTTP 放后台线程，结果由 onAsync 回投网页 ---- */
+            case "sc.test": case "sc.pull": case "sc.push": case "sc.sync": {
+                final JSONObject scArg = a;
+                final String scName = name;
+                new Thread(() -> {
+                    String r;
+                    final boolean[] good = { true };
+                    try {
+                        r = "sc.test".equals(scName) ? SyncClipboard.test(mCtx, scArg)
+                                : "sc.pull".equals(scName) ? SyncClipboard.pull(mCtx, scArg)
+                                : "sc.push".equals(scName) ? SyncClipboard.push(mCtx, scArg)
+                                : SyncClipboard.syncNow(mCtx, scArg);
+                    } catch (Exception e) {
+                        good[0] = false;
+                        r = e.getMessage() == null ? "操作失败" : e.getMessage();
+                    }
+                    async(scName, good[0], r);
+                }, "rewind-sc-" + name.substring(3)).start();
+                return ok("sc.test".equals(name) ? "正在测试连接…"
+                        : "sc.pull".equals(name) ? "正在下载远端剪切板…"
+                        : "sc.push".equals(name) ? "正在上传本机剪切板…" : "正在同步剪切板…");
+            }
+            case "sc.status": return SyncClipboard.status(mCtx).toString();
+            case "sc.pick": {
+                mActivity.runOnUiThread(mActivity::pickScUpload);
+                return ok("请选择要上传的图片或文件（可多选）");
+            }
+
             /* ---- maintenance ---- */
             case "data.clearAll": s.clearAll(); return ok();
             /* 设置页「清除缓存」—— 只清 cacheDir，不碰数据库与记录。 */
@@ -439,6 +581,33 @@ public final class Bridge {
             case "auth.permissions": {
                 mActivity.runOnUiThread(() -> mActivity.showPermissionDialog());
                 return ok();
+            }
+            /* ---- Shizuku：后台读取剪切板 ---- */
+            case "shizuku.status": {
+                return ShizukuShell.probe(mCtx).put("ok", true).toString();
+            }
+            case "shizuku.open": {
+                if (!ShizukuShell.installed(mCtx)) return fail("还没装 Shizuku，点「去下载」先安装");
+                mActivity.runOnUiThread(() -> ShizukuShell.openApp(mCtx));
+                return ok("已打开 Shizuku，点「启动」后再回来授权");
+            }
+            case "shizuku.request": {
+                if (!ShizukuShell.installed(mCtx)) {
+                    mActivity.runOnUiThread(() -> mActivity.openUrl("https://shizuku.rikka.app/download/"));
+                    return fail("还没装 Shizuku：已打开下载页，装好并启动服务后再点一次");
+                }
+                if (!ShizukuShell.alive()) {
+                    mActivity.runOnUiThread(() -> ShizukuShell.openApp(mCtx));
+                    return fail(ShizukuShell.status(mCtx));
+                }
+                if (ShizukuShell.granted()) {
+                    ClipboardShizuku.start(mCtx);
+                    return ok("已经拿到 Shizuku 授权");
+                }
+                String st = ShizukuShell.status(mCtx);
+                if (st != null && st.startsWith("已拒绝授权")) return fail(st);
+                mActivity.runOnUiThread(() -> ShizukuShell.request(mActivity, 0));
+                return ok("已向 Shizuku 请求授权，请在弹窗里点「允许」");
             }
             case "auth.accessibility": {
                 mActivity.runOnUiThread(() -> mActivity.openAccessibility());

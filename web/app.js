@@ -81,13 +81,15 @@
   /* 独立备份口令已废弃，加密口令恒等于应用锁 PIN */
   delete state.settings.backupPassword;
 
-  var db = { records: [], snippets: [], notifications: [], apps: [], status: {} };
+  var db = { records: [], snippets: [], clips: [], notifications: [], apps: [], vault: [], bookmarks: [], status: {} };
   var ui = {
     view: 'timeline', q: '', searchOpen: false, multi: false, multiKind: null, selected: {}, detail: null,
     notifyRange: 'all', lastViewKey: 'rw_last_view',
     drawer: false, drawerOpenedAt: 0, swipeClosedAt: 0,
     snipView: 'list', snipGroup: 'all', notifyCat: 'all',
-    tlApp: 'all', tlRange: 'all', flash: null, snipSort: false, groupMenu: null, toolMenu: null,
+    clipView: 'list', clipGroup: 'all', clipGroupFor: null,
+    tlApp: 'all', tlRange: 'all', tlDay: '', tlFold: {}, tlFoldLongPressed: false,
+    flash: null, snipSort: false, groupMenu: null, toolMenu: null,
     replay: { id: null, idx: 0, playing: false, speed: 1, timer: null }, replayFull: false,
     lock: null, noteDraft: '', cleanupInfo: '', tagDel: null, detailClearT: 0,
     srcFilter: 'all', cleanupPick: {}, notifyApp: 'all', setPopFor: null,
@@ -97,13 +99,23 @@
     insightDay: null, cardMore: {},
     sheetStack: [], confirmFn: null,
     blApps: null, blQuery: '',
+    shizukuOpen: false,
     _lastView: null, v: 0
   };
 ;
 
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
-    if (B) { try { B.state(JSON.stringify(state)); } catch (e) {} }
+    /* SyncClipboard 密码只交给原生加密保存：Web 的 localStorage 里不留明文，
+       留空时也不下发这个键，避免把原生已存好的密码覆盖成空串。 */
+    var safe = Object.assign({}, state);
+    safe.settings = Object.assign({}, state.settings);
+    var pass = safe.settings.scPass;
+    if (pass) delete safe.settings.scPass;   // 浏览器缓存副本永远不带密码
+    var native = Object.assign({}, safe);
+    native.settings = Object.assign({}, safe.settings);
+    if (pass) native.settings.scPass = pass; // 只有用户真的填了才下发
+    try { localStorage.setItem(KEY, JSON.stringify(safe)); } catch (e) {}
+    if (B) { try { B.state(JSON.stringify(native)); } catch (e) {} }
   }
 
   /* ------------------------------------------------------------ backend */
@@ -206,6 +218,8 @@
         var p = JSON.parse(B.payload() || '{}');
         db.records = p.records || [];
         db.snippets = p.snippets || [];
+        db.clips = p.clips || [];
+        db.vault = p.vault || []; db.bookmarks = p.bookmarks || [];
         db.notifications = p.notifications || []; db.apps = p.apps || [];
         db.status = p.status || {};
         if (p.settings) {
@@ -446,7 +460,8 @@
     var counts = {
       timeline: db.records.length,
       snippets: db.snippets.length,
-      notifications: db.notifications.length
+      notifications: db.notifications.length,
+      clipboard: (db.clips || []).length
     };
     var folded = state.navFolded || [];
     var h = '';
@@ -488,7 +503,10 @@
       var allIds = currentMultiIds();
       var allPicked = allIds.length && allIds.every(function (x) { return !!ui.selected[x]; });
       var btns = [['bulk-select-all', allPicked ? 'check-only' : 'circle', '全选 / 取消全选', '']];
-      if (ui.multiKind === 'snippets') {
+      if (ui.multiKind === 'clips') {
+        btns.push(['bulk-clip-share', 'send', '合并分享', '']);
+        btns.push(['bulk-clip-delete', 'trash', '删除', ' danger']);
+      } else if (ui.multiKind === 'snippets') {
         btns.push(['bulk-snip-move', 'folder', '移动分组', '']);
         btns.push(['bulk-snip-delete', 'trash', '删除', ' danger']);
       } else if (ui.multiKind === 'notifications') {
@@ -546,7 +564,7 @@
       '<div class="rec-text">' + esc(r.text) + '</div>' +
       '<div class="rec-foot"><div class="rec-tags">' + tags + (r.note ? '<span class="chip">' + ic('note') + '备注</span>' : '') + '</div>' +
       '<span class="spacer"></span><div class="rec-actions">' +
-      '<button class="icon-btn sm ' + (r.starred ? 'on starred' : '') + '" data-act="rec-star" data-id="' + esc(r.id) + '" title="收藏">' + ic('star') + '</button>' +
+      '<button class="icon-btn sm ' + (r.starred ? 'on starred' : '') + '" data-act="rec-star" data-id="' + esc(r.id) + '" title="收藏">' + ic(r.starred ? 'star-fill' : 'star') + '</button>' +
       '<button class="icon-btn sm" data-act="rec-copy" data-id="' + esc(r.id) + '" title="复制">' + ic('copy') + '</button>' +
       '</div></div></div></article>';
   }
@@ -558,14 +576,79 @@
     for (var i = 0; i < v.length; i++) h = (h * 31 + v.charCodeAt(i)) >>> 0;
     return TAG_PALETTE[h % TAG_PALETTE.length];
   }
+  /* 日期分组：左侧圆点可点，点一下折叠当天；长按照所有日期一起折叠。
+     折叠后只留一条日期横线，往下滚能很快找到目标日期，再点那天的圆点只展开当天。 */
   function grouped(list, render, rail) {
-    var out = '', last = '';
+    var out = '', map = {}, keys = [];
     list.forEach(function (x) {
       var k = dayKey(x.ts);
-      if (k !== last) { out += '<div class="day-label">' + dayLabel(x.ts) + '</div>'; last = k; }
-      out += render(x);
+      if (!map[k]) { map[k] = []; keys.push(k); }
+      map[k].push(x);
+    });
+    var folds = ui.tlFold || {};
+    keys.forEach(function (k, ki) {
+      var items = map[k], closed = !!folds[k];
+      /* dayLabel() 本身返回带 <span> 的 HTML（「今天」标签、星期），绝不能 esc */
+      out += '<div class="tl-day-group' + (closed ? ' closed' : '') + (ki === 0 ? ' first' : '') +
+        '" data-day="' + esc(k) + '">' +
+        '<div class="day-label tl-day-fold" role="button" tabindex="0" ' +
+        'data-act="tl-day-fold" data-id="' + esc(k) + '" aria-expanded="' + (closed ? 'false' : 'true') + '">' +
+        dayLabel(items[0].ts) +
+        '<span class="tl-fold-count">' + items.length + ' 条</span></div>' +
+        '<div class="tl-day-body"' + (closed ? ' hidden' : '') + '>' +
+        items.map(render).join('') + '</div></div>';
     });
     return '<div class="' + (rail ? 'tl-rail' : '') + '"><div class="record-list">' + out + '</div></div>';
+  }
+
+  /** 有记录的日期（从近到远）。 */
+  function tlDayKeys() {
+    var seen = {}, out = [];
+    db.records.forEach(function (r) {
+      var k = dayKey(r.ts);
+      if (!seen[k]) { seen[k] = 1; out.push(k); }
+    });
+    out.sort(function (a, b) { return a < b ? 1 : (a > b ? -1 : 0); });   /* 近 → 远 */
+    return out;
+  }
+  /* 日期横线左侧圆点：点 = 当天折叠 / 展开（展开时其余日期继续收起）；
+     长按 = 在「全部折叠」和「全部展开」之间切换。 */
+  function tlFoldAll() {
+    var keys = $$('.tl-day-group').map(function (g) { return g.getAttribute('data-day'); })
+      .filter(function (k) { return !!k; });
+    var f = ui.tlFold || (ui.tlFold = {});
+    /* 当前视图里全都是折叠态 → 这次长按展开全部；否则折叠全部。 */
+    var allClosed = keys.length > 0 && keys.every(function (k) { return !!f[k]; });
+    if (allClosed) {
+      ui.tlFold = {};
+      toast('已展开所有日期');
+    } else {
+      keys.forEach(function (k) { f[k] = true; });
+      toast('已折叠所有日期 · 点日期圆点展开当天，长按再展开全部');
+    }
+    ui.tlFoldLongPressed = true;
+    render();
+    /* 只挡住长按那一次手势紧跟的 click；用 0ms 而不是几百毫秒，
+       否则长按照完马上点某一天会被误吞。 */
+    setTimeout(function () { ui.tlFoldLongPressed = false; }, 0);
+  }
+  function bindTlDayFold() {
+    $$('.tl-day-fold').forEach(function (btn) {
+      var t = 0, sx = 0, sy = 0;
+      function clear() { if (t) { clearTimeout(t); t = 0; } }
+      btn.addEventListener('pointerdown', function (e) {
+        if (e.button !== undefined && e.button > 0) return;
+        sx = e.clientX; sy = e.clientY;
+        clear();
+        t = setTimeout(function () { t = 0; tlFoldAll(); }, 420);
+      });
+      btn.addEventListener('pointermove', function (e) {
+        if (t && (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8)) clear();
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
+        btn.addEventListener(ev, clear);
+      });
+    });
   }
 
   function timelineList() {
@@ -574,6 +657,7 @@
     if (ui.tlRange === 'today') list = list.filter(function (r) { return dayKey(r.ts) === dayKey(now); });
     else if (ui.tlRange === '7d') list = list.filter(function (r) { return now - safeTs(r.ts) <= 7 * 86400000; });
     else if (ui.tlRange === '30d') list = list.filter(function (r) { return now - safeTs(r.ts) <= 30 * 86400000; });
+    else if (ui.tlDay) list = list.filter(function (r) { return dayKey(r.ts) === ui.tlDay; });
     if (ui.tlApp !== 'all') list = list.filter(function (r) { return r.app === ui.tlApp; });
     return list;
   }
@@ -591,6 +675,7 @@
       if (ui.tlRange === 'today') return dayKey(r.ts) === dayKey(now);
       if (ui.tlRange === '7d') return now - safeTs(r.ts) <= 7 * 86400000;
       if (ui.tlRange === '30d') return now - safeTs(r.ts) <= 30 * 86400000;
+      if (ui.tlRange === 'all' && ui.tlDay) return dayKey(r.ts) === ui.tlDay;
       return true;
     });
     var appCounts = {}, appList = [];
@@ -728,6 +813,141 @@
      问原生 ai.providers；只有真正带 Key 的供应商才算可用。 */
   /* 文件夹菜单：左树长按、右侧文件夹行的「更多」都走这一个入口 */
   /* 文件夹搬家：目标不能是自己或自己的子孙，否则整棵树会自己钻进自己 */
+  function viewClipboard() {
+    /* R39：参照摘要集加「列表 / 网格」切换 */
+    var extra = '<button class="icon-btn sm" data-act="clip-refresh" title="刷新并立即同步">' + ic('refresh') + '</button>' +
+      '<div class="seg"><button class="' + (ui.clipView === 'grid' ? '' : 'on') +
+      '" data-act="clip-view" data-id="list" title="列表">' + ic('list') + '</button>' +
+      '<button class="' + (ui.clipView === 'grid' ? 'on' : '') +
+      '" data-act="clip-view" data-id="grid" title="两栏网格">' + ic('grid-view') + '</button></div>';
+    /* R42：去掉标题下的说明文字，视图切换自然落到同一排最右侧（与摘要集一致）。 */
+    var h = pageHead('剪切板', '顾名思义，无需多言', extra);
+    h += srcBar();
+    /* R124：分组筛选。分组被删空时回落到「全部」，避免停留在空列表。 */
+    var cgs = clipGroups();
+    if (ui.clipGroup !== 'all' && cgs.indexOf(ui.clipGroup) < 0) ui.clipGroup = 'all';
+    if (cgs.length > 1) {
+      h += '<div class="group-scroll">' + cgs.map(function (g) {
+        return '<button class="group-chip clip-grp' + (ui.clipGroup === g ? ' on' : '') +
+          '" data-act="clip-group" data-id="' + esc(g) + '">' +
+          (g === 'all' ? '全部' : esc(g)) + '</button>';
+      }).join('') +
+        '<button class="group-chip add" data-act="clip-group-add" title="新建分组">' + ic('plus') + '</button>' +
+        '</div>';
+    }
+    var clist = visibleClips();
+    if (!db.clips.length) h += empty('剪切板是空的', '复制任意文字后会自动出现在这里，也可以从其他应用切回拾光机。', 'clipboard');
+    else if (!clist.length) h += empty('这个分组还没有内容', '点卡片右下角「更多」，再选「分组」把记录归到这里。', 'clipboard');
+    else h += '<div class="' + (ui.clipView === 'grid' ? 'clip-grid' : 'data-list') + '">' + clist.map(function (c) {
+      var sel = !!ui.selected[c.id], ck = 'clip:' + c.id;
+      var color = tagColor((c.tags && c.tags[0]) || c.src || c.id);
+      var kind = c.kind || 'text';
+      /* R241：图片只给预览、文件只给名称 —— 内容本体不进软件，避免大图大文件把列表拖垮。 */
+      var body;
+      if (kind === 'image') {
+        body = '<div class="clip-media" data-act="clip-open" data-id="' + esc(c.id) + '">' +
+          (c.thumb ? '<img src="' + esc(c.thumb) + '" alt="">' : '<span class="clip-media-ph">' + ic('image') + '</span>') +
+          '</div>';
+      } else if (kind === 'file') {
+        body = '<div class="clip-file" data-act="clip-open" data-id="' + esc(c.id) + '">' +
+          '<span class="clip-file-ic">' + ic('file') + '</span>' +
+          '<span class="clip-file-main"><strong>' + esc(c.name || c.text || '文件') + '</strong>' +
+          '<small>' + esc(fmtSize(c.size)) + (c.path ? '' : ' · 未下载') + '</small></span></div>';
+      } else {
+        body = '<div class="data-text" data-act="clip-text-edit" data-id="' + esc(c.id) + '">' + esc(c.text) + '</div>';
+      }
+      /* R27：操作栏改成点「更多」从右侧滑出，不再常驻占去大半张卡片。 */
+      return '<div class="data-card clip-card tagged ' + (sel ? 'sel' : '') +
+        (ui.clipView === 'grid' ? ' clip-grid-card' : '') +
+        (ui.cardMore[ck] ? ' open-actions' : '') + ' clip-kind-' + kind +
+        '" style="--tag-color:' + esc(color) +
+        '" data-clip="' + esc(c.id) + '">' +
+        '<span class="data-check">' + ic(sel ? 'check-only' : 'circle') + '</span>' +
+        '<div class="data-main">' + body + 
+        '<div class="data-sub clip-foot">' + ic('clock') + fmtStamp(c.ts) + srcDot(c) +
+        '<span class="spacer"></span>' +
+        '<button class="icon-btn sm clip-fav' + (isFav(c.id) ? ' on' : '') +
+        '" data-act="clip-fav" data-id="' + esc(c.id) +
+        '" title="' + (isFav(c.id) ? '取消收藏' : '收藏') + '">' +
+        ic(isFav(c.id) ? 'star-fill' : 'star') + '</button>' +
+        '<button class="icon-btn sm card-more" data-act="card-more" data-id="' + esc(ck) +
+        '" title="更多操作">' + ic('more') + '</button></div></div>' +
+        /* R124：分组加回「更多」操作栏；编辑仍是点内容本体。 */
+        '<div class="card-actions">' + (kind === 'text'
+          ? '<button class="ca-btn ca-group" data-act="clip-group-open" data-id="' + esc(c.id) + '">' + ic('folder') + '<span>分组</span></button>' +
+            '<button class="ca-btn ca-copy" data-act="clip-copy" data-id="' + esc(c.id) + '">' + ic('copy') + '<span>复制</span></button>'
+          : '<button class="ca-btn ca-open" data-no-swipe="1" data-act="clip-open" data-id="' + esc(c.id) + '">' + ic('expand') + '<span>打开</span></button>' +
+            /* sclip = SyncClipboard 对端：收到的给「下载」，本机复制的给「上传」。 */
+            (String(c.src || '') === 'sclip'
+              ? '<button class="ca-btn ca-down" data-no-swipe="1" data-act="clip-download" data-id="' + esc(c.id) + '">' + ic('download') + '<span>下载</span></button>'
+              : '<button class="ca-btn ca-up" data-no-swipe="1" data-act="clip-upload" data-id="' + esc(c.id) + '">' + ic('upload') + '<span>上传</span></button>')) +
+        '<button class="ca-btn ca-del" data-no-swipe="1" data-act="clip-del" data-id="' + esc(c.id) + '">' + ic('trash') + '<span>删除</span></button>' +
+        '</div></div>';
+    }).join('') + '</div>';
+    /* R130：新增按钮 —— 用右下角 .fab 悬浮加号；
+       自动采集没检测到时手动兜底录入一条。 */
+    h += '<button class="fab" data-act="clip-add" title="新增剪切板内容">' + ic('plus') + '</button>';
+    return h;
+  }
+
+  function clipEditSheet(ce) {
+    if (!ce) return;
+    /* R41：关闭按钮左边加全屏 —— 长文本在弹窗里写不开。 */
+    openSheet('<div class="sheet-head"><strong>编辑剪切板内容</strong>' +
+      '<span class="spacer" style="flex:1"></span>' +
+      '<button class="icon-btn" data-act="sheet-full" title="全屏编辑">' + ic('expand') + '</button>' +
+      '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+      '<div class="sheet-scroll"><div class="field"><label>内容</label>' +
+      '<textarea id="f-clip-edit" class="note-area" data-no-swipe>' + esc(ce.text || '') + '</textarea></div></div>' +
+      '<div class="sheet-actions"><button class="btn" data-act="sheet-close">取消</button>' +
+      '<button class="btn primary" data-act="clip-edit-save" data-id="' + esc(ce.id) + '">保存</button></div>');
+  }
+
+  function clipGroupSheet(c) {
+    if (!c) return;
+    var groups = clipGroups().filter(function (g) { return g !== 'all'; });
+    openSheet('<div class="sheet-head"><strong>剪切板分组</strong>' +
+      '<span class="spacer" style="flex:1"></span>' +
+      '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+      '<div class="sheet-scroll"><div class="group-scroll">' +
+      '<button class="group-chip ' + (!c.group ? 'on' : '') + '" data-act="clip-group-pick" data-id="' +
+      esc(c.id) + '" data-group="">不分组</button>' +
+      groups.map(function (g) {
+        return '<button class="group-chip ' + (c.group === g ? 'on' : '') +
+          '" data-act="clip-group-pick" data-id="' + esc(c.id) + '" data-group="' + esc(g) + '">' + esc(g) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="field"><label>新建分组</label>' +
+      '<input id="f-clip-group" class="text-input" placeholder="例：地址 / 工作 / 常用" data-no-swipe></div></div>' +
+      '<div class="sheet-actions"><button class="btn" data-act="sheet-close">取消</button>' +
+      '<button class="btn primary" data-act="clip-group-save" data-id="' + esc(c.id) + '">确定</button></div>');
+  }
+
+  function isFav(id) {
+    return !!(state.clipFav && state.clipFav[id]);
+  }
+
+  function clipGroups() {
+    var g = {}, out = ['all'], gone = state.deletedClipGroups || [];
+    (state.clipGroups || []).forEach(function (x) { if (x && gone.indexOf(x) < 0) g[x] = 1; });
+    db.clips.forEach(function (c) { if (c.group && gone.indexOf(c.group) < 0) g[c.group] = 1; });
+    Object.keys(g).sort().forEach(function (k) { out.push(k); });
+    return out;
+  }
+
+  function visibleClips() {
+    return srcFiltered(db.clips.slice()).filter(function (c) {
+      return ui.clipGroup === 'all' || (c.group || '') === ui.clipGroup;
+    }).sort(function (a, b) { return b.ts - a.ts; });
+  }
+
+  function fmtSize(n) {
+    if (!n || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
   function viewNotifications() {
     var st = db.status || {};
     /* 黑名单入口已并入「应用管理」，这里不再放按钮 */
@@ -795,6 +1015,7 @@
       '<div class="stat">' + ic('timeline') + '<b>' + total + '</b><span>时光轴记录</span></div>' +
       '<div class="stat">' + ic('edit') + '<b>' + chars + '</b><span>累计字符</span></div>' +
       '<div class="stat">' + ic('bell') + '<b>' + db.notifications.length + '</b><span>通知笺</span></div>' +
+      '<div class="stat">' + ic('clipboard') + '<b>' + (db.clips || []).length + '</b><span>剪切板</span></div>' +
       '<div class="stat">' + ic('layers') + '<b>' + db.snippets.length + '</b><span>摘要集</span></div>' +
       '<div class="stat">' + ic('clock') + '<b>' + Object.keys(days).length + '</b><span>活跃天数</span></div></div>';
     h += '<div class="card" style="padding:18px;margin-top:18px;max-width:900px"><h3 class="section-title" style="margin-top:0">近 12 周活跃度</h3><div class="heat">';
@@ -1091,7 +1312,9 @@
   var LICENSES = [
     ['Android Open Source Project', 'https://source.android.com', 'Apache-2.0'],
     ['SQLite', 'https://www.sqlite.org', 'Public Domain'],
-    ['Conscrypt', 'https://github.com/google/conscrypt', 'Apache-2.0']
+    ['Conscrypt', 'https://github.com/google/conscrypt', 'Apache-2.0'],
+    ['Shizuku API', 'https://github.com/RikkaApps/Shizuku-API', 'Apache-2.0'],
+    ['SyncClipboard', 'https://github.com/Jeric-X/SyncClipboard', 'MIT']
   ];
   function privacyPolicyHTML() {
     return '<div class="policy-body">' +
@@ -1101,7 +1324,7 @@
       '<h4>二、系统权限的用途</h4>' +
       '<p>「无障碍服务」用于读取文本框变化以生成输入记录、识别当前应用名称；「通知使用权」仅用于归档通知；「通知显示权限」仅用于把归档通知恢复到通知栏；「电池优化白名单」用于避免系统冻结后台采集服务。你可以在系统设置中随时关闭上述权限，关闭后对应功能立即停止，已保存的数据不会被自动上传或删除。</p>' +
       '<h4>三、网络与第三方</h4>' +
-      '<p>本软件不含任何联网功能，不会向任何服务器发送数据，也不集成第三方统计、广告或推送组件。备份只在你点击「立即导出」时写入本机文件系统，是否转移到别处由你自行决定。</p>' +
+      '<p>默认不联网，也不集成第三方统计、广告或推送组件。只有你主动开启「设置 → SyncClipboard 同步」后，软件才会按你填写的地址与间隔访问你自己的服务器 /SyncClipboard.json（及同源 /file 附件接口）；账号密码在本机加密保存，以 Basic Auth 发送，服务端为 http:// 时内容走明文，请只在可信网络使用。数据不经过任何由开发者运营的服务器。备份只在你点击「立即导出」时写入本机文件系统，是否转移到别处由你自行决定。</p>' +
       '<h4>四、加密与凭据</h4>' +
       '<p>导出与自动备份使用 REWIND1 容器（PBKDF2-HMAC-SHA256 120,000 次派生 + AES-256-GCM），口令为你的 6–8 位应用锁 PIN。应用内 PIN 锁是本机界面实现，不依赖系统锁屏接口，也可叠加设备生物识别。PIN 只保存在本机，开发者无法找回，遗失后加密备份无法解密。</p>' +
       '<h4>五、保留与删除</h4>' +
@@ -1144,6 +1367,22 @@
       '<div class="sheet-scroll">' + termsHTML() + '</div>' +
       '<div class="sheet-actions"><button class="btn primary" data-act="sheet-close">我已了解</button></div>');
   }
+  /* 致谢：只说灵感与设计参考，并明确未使用对方代码。 */
+  function thanksSheet() {
+    var items = [
+      ['Type Machine', '本项目为灵感来源。本应用的「时光轴」是它的开源重写实现，未使用其任何代码。'],
+      ['QuickClipboard', '「剪切板」页的交互设计参考，未使用其任何代码。']
+    ];
+    openSheet('<div class="sheet-head"><strong>致谢</strong>' +
+      '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+      '<div class="ig-hint">' + esc('以下项目提供了灵感与设计参考；本应用为独立实现，未使用其任何代码。') + '</div>' +
+      '<div class="sheet-scroll"><div class="ig-list">' +
+      items.map(function (x) {
+        return '<div class="ig-row"><div class="al-txt"><strong>' + esc(x[0]) + '</strong>' +
+          '<small>' + esc(x[1]) + '</small></div></div>';
+      }).join('') + '</div></div>' +
+      '<div class="sheet-actions"><button class="btn" data-act="sheet-close">关闭</button></div>');
+  }
   function openLicenseSheet() {
     openSheet('<div class="sheet-head"><strong>开源许可证</strong>' +
       '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
@@ -1154,25 +1393,158 @@
       }).join('') + '</div></div>' +
       '<div class="sheet-actions"><button class="btn primary" data-act="sheet-close">我已了解</button></div>');
   }
+  /* 关于页液态背景：2 主 + 2 辅 + 1 中性，固定五色。
+     主色取品牌青蓝与紫，辅助色取金橙与玫红，中性色收住边缘；
+     色相跨度约 60–80° 一段，单层渐变不会出现旧版那种青/金/紫三块互叠的浊色。 */
+  var ABOUT_LIQUID_COLORS = ['#1BA9BE', '#8B5CF6', '#D4890A', '#DB3A72', '#8E9BAB'];
+
+  /* ── 关于页色相与滚动淡出 ──
+     色相 H 只驱动标题与图标，24 秒一圈、每 60ms 写一次 --about-h；
+     背景五色渐变的流动交给 CSS 的 background-position 动画，两者不再叠成一层。
+     滚动淡出：--about-fade 从 1 线性降到 0（300px 走完），背景只占首屏，
+     往下划时彩色随之消失，正文区恢复白底。深色主题完全停用，由 CSS 恢复原横幅。 */
+  var ABOUT_HUE = { timer: 0, t0: 0, base: 262, period: 24000, scroll: 0 };
+  /** 纯函数：已过毫秒 → 当前基准色相（0-360）。 */
+  function aboutHueAt(ms) {
+    var m = ms % ABOUT_HUE.period;
+    if (m < 0) m += ABOUT_HUE.period;
+    return (ABOUT_HUE.base + m / ABOUT_HUE.period * 360) % 360;
+  }
+  /** 纯函数：滚动距离 → 背景不透明度系数（0-1）。 */
+  function aboutFadeAt(top) {
+    var t = (top || 0) / 300;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    return 1 - t;
+  }
+  function stopAboutHue() {
+    if (ABOUT_HUE.timer) { clearInterval(ABOUT_HUE.timer); ABOUT_HUE.timer = 0; }
+    if (ABOUT_HUE.scroll) {
+      var v = $('#view');
+      if (v) v.removeEventListener('scroll', ABOUT_HUE.scroll);
+      ABOUT_HUE.scroll = 0;
+    }
+  }
+  function startAboutHue() {
+    var host = document.querySelector('.about-liquid');
+    if (!host) { stopAboutHue(); return; }
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    var reduced = document.documentElement.getAttribute('data-reduce-motion') === 'true';
+    stopAboutHue();
+    /* 深色主题：不启动色相、不绑滚动，CSS 里已把渐变背景隐藏并恢复原横幅。 */
+    if (dark) return;
+    host.style.setProperty('--about-fade', '1');
+    var v = $('#view');
+    if (v) {
+      ABOUT_HUE.scroll = function () {
+        if (!host.isConnected || ui.view !== 'about') { stopAboutHue(); return; }
+        host.style.setProperty('--about-fade', aboutFadeAt(v.scrollTop).toFixed(3));
+      };
+      v.addEventListener('scroll', ABOUT_HUE.scroll, { passive: true });
+      ABOUT_HUE.scroll();
+    }
+    if (!ABOUT_HUE.t0) ABOUT_HUE.t0 = Date.now();
+    if (reduced) {
+      host.style.setProperty('--about-h', String(ABOUT_HUE.base));
+      return;
+    }
+    function tick() {
+      if (!host.isConnected || ui.view !== 'about') { stopAboutHue(); return; }
+      host.style.setProperty('--about-h', aboutHueAt(Date.now() - ABOUT_HUE.t0).toFixed(1));
+    }
+    tick();
+    ABOUT_HUE.timer = setInterval(tick, 60);
+  }
+
+  /* R276：GitHub Releases 更新检测 —— 点版本信息行触发，拉取最新 release 对比版本 */
+  var UPDATE_API = 'https://api.github.com/repos/Snowix/Rewind/releases/latest';
+  function verNums(v) {
+    var m = String(v || '').match(/(\d+)\.(\d+)\.(\d+)/);
+    return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : [0, 0, 0];
+  }
+  function verGreater(a, b) {
+    var x = verNums(a), y = verNums(b);
+    for (var i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+    return false;
+  }
+  function checkUpdate() {
+    var cur = (db.status && db.status.version) ? String(db.status.version) : '1.1.0';
+    openSheet('<div class="sheet-head"><strong>检测更新</strong>' +
+      '<span class="spacer" style="flex:1"></span>' +
+      '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+      '<div class="sheet-scroll"><div class="update-check-box" id="update-box">' +
+      '<div class="update-checking">' + ic('refresh') + '<span>正在检查 GitHub 更新…</span></div>' +
+      '<p class="update-cur">当前版本：' + esc(cur.replace(/\s*(dev|debug)\s*$/i, '')) + '</p>' +
+      '</div></div>');
+    var box = document.getElementById('update-box');
+    var timer = setTimeout(function () {
+      if (box && box.querySelector('.update-checking'))
+        box.innerHTML = '<p class="update-err">检查超时，请检查网络后重试。</p>';
+    }, 15000);
+    try {
+      fetch(UPDATE_API, { headers: { 'Accept': 'application/vnd.github+json' } })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) {
+          clearTimeout(timer);
+          if (!box) return;
+          var tag = j.tag_name || '';
+          var name = j.name || tag;
+          var published = j.published_at ? String(j.published_at).slice(0, 10) : '';
+          var notes = j.body || '（该版本未填写更新说明）';
+          var htmlUrl = j.html_url || 'https://github.com/Snowix/Rewind/releases';
+          var hasNew = verGreater(tag, cur);
+          var apkUrl = '';
+          (j.assets || []).forEach(function (a) {
+            if (a && a.name && /\.apk$/i.test(a.name) && !apkUrl) apkUrl = a.browser_download_url || '';
+          });
+          box.innerHTML =
+            '<div class="update-result ' + (hasNew ? 'has-new' : '') + '">' +
+            '<div class="update-tag">' + (hasNew ? '发现新版本' : '已是最新版本') + '</div>' +
+            '<h3>' + esc(name || tag || '最新版本') + '</h3>' +
+            (published ? '<p class="update-date">发布于 ' + esc(published) + '</p>' : '') +
+            '<div class="update-notes">' + esc(notes).replace(/\n/g, '<br>') + '</div>' +
+            '<div class="update-btns">' +
+            (hasNew && apkUrl ? '<button class="btn primary" data-act="open.url" data-url="' + esc(apkUrl) + '">' + ic('download') + '下载更新</button>' : '') +
+            '<button class="btn" data-act="open.url" data-url="' + esc(htmlUrl) + '">' + ic('github') + '查看更新说明</button>' +
+            '</div></div>';
+        })
+        .catch(function (e) {
+          clearTimeout(timer);
+          if (box) box.innerHTML = '<p class="update-err">检查失败：' + esc(e && e.message ? e.message : '网络不可用') +
+            '<br><br><button class="btn" data-act="open.url" data-url="https://github.com/Snowix/Rewind/releases">打开 Releases 页面</button></p>';
+        });
+    } catch (e) {
+      clearTimeout(timer);
+      if (box) box.innerHTML = '<p class="update-err">检查失败：' + esc(e && e.message ? e.message : '未知错误') + '</p>';
+    }
+  }
+
   function viewAbout() {
     var ver = (db.status && db.status.version) ? String(db.status.version) : '1.0.0';
     var isDev = /dev|debug/i.test(ver);
     var verLine = 'v' + esc(ver.replace(/\s*(dev|debug)\s*$/i, '')) + (isDev ? ' · 开发版' : '');
-    return '<div class="about"><div class="about-hero"><div class="brand-mark">' + ic('rewind') + '</div>' +
+    var liquid = 'linear-gradient(115deg,' + ABOUT_LIQUID_COLORS
+      .map(function (hex) { return 'color-mix(in srgb, ' + hex + ' 48%, transparent)'; })
+      .join(',') + ')';
+    return '<div class="about about-liquid" style="--liquid-gradient:' + liquid +
+      ';--about-h:' + ABOUT_HUE.base + ';--about-fade:1">' +
+      '<div class="about-liquid-bg" aria-hidden="true"></div>' +
+      '<div class="about-hero"><div class="brand-mark">' + ic('rewind') + '</div>' +
       '<div><h2>拾光机 · Rewind</h2><p>把过去的时光，还给未来的自己</p></div></div>' +
-      '<div class="card about-card about-ver"><div class="about-ver-row">' +
+      '<div class="card about-card about-ver"><div class="about-ver-row check-update-row" data-act="check-update" title="点击检测 GitHub 上的新版本">' +
       '<strong>版本信息</strong><span class="ver-num">' + verLine + '</span><span class="spacer"></span>' +
-      '<button class="icon-btn gh-btn" data-act="about-github" title="GitHub · 项目开源地址" aria-label="GitHub 开源地址">' +
+      '<button class="icon-btn gh-btn" data-act="about-github" data-stop="1" title="GitHub · 项目开源地址" aria-label="GitHub 开源地址">' +
       ic('github') + '</button></div>' +
       (isDev ? '<p class="ver-hint">开发版用于验证新功能，行为可能与正式版不同；正式版由同一份源码以 release 模式构建。</p>' : '') +
       '</div>' +
       '<div class="card about-card"><h3>关于拾光机</h3>' +
       '<p>拾光机（Rewind）是一台装进口袋的时光机：它借无障碍服务在后台安静记下你敲过的字与收到的通知，' +
       '需要时按时间、按应用或按关键词就能翻回来，重新复制、再次使用，或者变成一段可引用的摘要。' +
-      '全部数据只保存在本机，不需要账号，不经过任何服务器。</p>' +
+      '默认全部数据只保存在本机、不需要账号；只有你主动开启 SyncClipboard 后才会访问自己填写的服务器。</p>' +
       '<div class="feat-grid">' +
       '<div class="feat">' + ic('timeline') + '<div><strong>时光轴</strong><span>逐帧输入记录，误删文档也不怕</span></div></div>' +
       '<div class="feat">' + ic('bell') + '<div><strong>通知笺</strong><span>按应用与时间归档，可一键恢复到通知栏</span></div></div>' +
+      '<div class="feat">' + ic('clipboard') + '<div><strong>剪切板</strong><span>复制过的文字自动成记录，可选同步到自己的服务器</span></div></div>' +
       '<div class="feat">' + ic('layers') + '<div><strong>摘要集</strong><span>随手存下的文字，可分组、排序与多选</span></div></div>' +
       '<div class="feat">' + ic('grid') + '<div><strong>应用管理</strong><span>按应用查看记录、白名单与通知屏蔽</span></div></div>' +
       '<div class="feat">' + ic('chart') + '<div><strong>洞察</strong><span>基于真实记录的活跃度与应用分布</span></div></div>' +
@@ -1186,10 +1558,47 @@
       '<span>使用条款、责任边界与免责声明 · 点击查看</span></span>' + ic('chevron-right') + '</button>' +
       '<button class="about-link" data-act="about-license"><span class="al-txt"><strong>开源许可证</strong>' +
       '<span>' + LICENSES.length + ' 项 · 点击查看</span></span>' + ic('chevron-right') + '</button>' +
+      '<button class="about-link" data-act="about-thanks"><span class="al-txt"><strong>致谢</strong>' +
+      '<span>灵感来源与设计参考 · 点击查看</span></span>' + ic('chevron-right') + '</button>' +
       '</div>' +
       '<div class="card about-card donate-card"><h3>捐赠</h3>' +
       '<div class="qr-wrap"><img class="reward-qr" src="reward_qrcode.png" alt="赞赏码"></div>' +
       '<p class="donate-tip">长按保存二维码，从微信「扫一扫」的相册中识别，支持持续开发</p></div></div>';
+  }
+
+  /* Shizuku 授权面板：剪切板后台读取依赖它的 shell 身份。
+     Android 10+ 普通应用在后台读剪贴板会被系统直接拒绝，只有 shell 不受限制。 */
+  function shizukuSheet() {
+    ui.shizukuOpen = true;
+    var st = act('shizuku.status', {}) || {};
+    var rows = [
+      ['Shizuku 应用', st.installed ? '已安装' : '未安装'],
+      ['服务状态', st.alive ? '正在运行' : '未运行'],
+      ['本应用授权', st.granted ? '已授权' : '未授权'],
+      ['执行身份', st.alive ? (Number(st.uid) === 0 ? 'root' : 'shell（UID 2000）') : '—']
+    ];
+    var acts = '';
+    if (!st.installed) {
+      acts = '<button class="btn primary" data-act="shizuku-request">' + ic('download') + '去下载</button>';
+    } else if (st.granted) {
+      acts = '<button class="btn" data-act="shizuku-open">' + ic('external') + '打开 Shizuku</button>';
+    } else {
+      acts = (!st.alive ? '<button class="btn" data-act="shizuku-open">' + ic('external') + '打开 Shizuku</button>' : '') +
+        '<button class="btn primary" data-act="shizuku-request">' + ic('shield-check') + '请求授权</button>';
+    }
+    openSheet('<div class="sheet-head"><strong>Shizuku</strong>' +
+      '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+      '<div class="sheet-scroll">' +
+      '<p class="ig-hint">授权后，剪切板改用 Shizuku 的 shell 身份在后台读取 —— ' +
+      '系统对后台普通应用的限制不再生效，锁屏或停留在其他应用时复制也能记录。</p>' +
+      '<div class="cleanup-list">' + rows.map(function (r) {
+        return '<div class="cleanup-row"><span class="cr-txt"><strong>' + esc(r[0]) +
+          '</strong><small>' + esc(r[1]) + '</small></span></div>';
+      }).join('') + '</div>' +
+      '<p class="ig-hint">' + esc(st.status || '正在读取状态…') + '</p>' +
+      '<p class="ig-hint">没装 Shizuku 也能用：剪切板只在应用前台时读取；' +
+      '后台复制会延迟到下次回到应用时补记。</p>' +
+      '</div><div class="sheet-actions">' + acts + '</div>');
   }
 
   function cleanupSheet() {
@@ -1259,7 +1668,7 @@
       (ui.replayFull ? '<button class="icon-btn sm" data-act="replay-full" title="退出全屏">' + ic('shrink') + '</button>' : '') +
       '<h4 class="section-title">逐帧回放</h4>' +
       '<button class="icon-btn sm ' + (r.starred ? 'on starred' : '') + '" data-act="detail-star" title="' +
-      (r.starred ? '取消收藏' : '收藏这条记录') + '">' + ic('star') + '</button>' +
+      (r.starred ? '取消收藏' : '收藏这条记录') + '">' + ic(r.starred ? 'star-fill' : 'star') + '</button>' +
       (ui.replayFull ? '' :
         '<button class="icon-btn sm" data-act="replay-full" title="全屏查看逐帧回放">' + ic('expand') + '</button>') +
       '</div><div class="replay-body">' +
@@ -1457,6 +1866,7 @@
     $('#sheet-layer').classList.remove('on');
     $('#sheet-layer').innerHTML = '';
     ui.sheetStack = [];          /* 关掉顶层弹窗时整栈作废 */
+    ui.shizukuOpen = false;
     try { syncScrcpyRect(); } catch (e) {}
   }
   /* 弹窗里再开一层（触发条件 / 调试日志 / 添加条件）用这个。
@@ -1767,10 +2177,19 @@
           lidEl.className = lid + ' chip-glide';
           row.insertBefore(lidEl, row.firstChild);
         }
-        /* 应用 / 时间栏 chip 很多会横向滚动，render() 又恢复了 scrollLeft。
-           offsetLeft 是相对内容起点，乘上滚动后滑块就偏了 —— 看着像「闪一下」。
-           统一改用「视口内相对位置」(offsetLeft - scrollLeft)，与来源栏口径一致。 */
-        var targetX = on.offsetLeft - (row.scrollLeft || 0),
+        /* 选中的 chip 可能在横向滚动区之外（点了靠后的应用、或切筛选后
+           滚动位置还停在别处）。这时先把它滚进可视区，再按内容坐标定位。 */
+        if (row.clientWidth > 0) {
+          var ow = on.offsetWidth, sx0 = row.scrollLeft || 0;
+          if (on.offsetLeft - sx0 < 0 || on.offsetLeft - sx0 + ow > row.clientWidth) {
+            var want = Math.max(0, on.offsetLeft - Math.round((row.clientWidth - ow) / 2));
+            row.scrollLeft = want;
+          }
+        }
+        /* 滑块是滚动容器里的绝对定位子元素，会跟着内容一起滚 ——
+           位置必须用「内容坐标」offsetLeft，再减 scrollLeft 等于减了两次，
+           滑块会被甩到左边（选中项在右边时表现为色块卡在中间、chip 变白底）。 */
+        var targetX = on.offsetLeft,
             targetW = on.offsetWidth, targetH = on.offsetHeight;
         var prev = ui.chipGlide[key];
         /* render() 重建 innerHTML 后滑块是新元素，默认 transform 为 0。
@@ -1803,6 +2222,7 @@
     switch (ui.view) {
       case 'timeline': h = viewTimeline(); break;
       case 'snippets': h = viewSnippets(); break;
+      case 'clipboard': h = viewClipboard(); break;
       case 'notifications': h = viewNotifications(); break;
       case 'insights': h = viewInsights(); break;
       case 'apps': h = viewApps(); break;
@@ -1853,6 +2273,7 @@
     document.body.classList.toggle('multi', ui.multi);
     document.body.classList.toggle('drawer-open', !!(ui.drawer || ui.detail));
     renderDetail();
+    try { if (ui.view === 'timeline') bindTlDayFold(); } catch (e) {}
     ui.flash = null;
     syncSnipMenu();
   }
@@ -1875,6 +2296,7 @@
     try { glideChips(); } catch (e) {}
   }
   function go(view) {
+    try { if (view === 'about') { setTimeout(function(){ startAboutHue(); }, 60); } else { stopAboutHue(); } } catch (e) { }
     /* 拾光库已移除，旧的 go('starred') 一律落到时光轴，
        连 ui.view / app.view 回投也一起归一，避免原生再恢复出无效视图。 */
     if (view === 'starred') view = 'timeline';
@@ -1923,7 +2345,31 @@
           toast(cr.msg || '缓存已清理', cr.ok === false ? 'warn' : '');
         }, '清理'); return;
       }
+      case 'shizukuAuth': shizukuSheet(); return;
       case 'exportNow': doExport(); return;
+      /* SyncClipboard 的 HTTP 请求在原生后台线程跑，这里只给「已开始」反馈，
+         真正的成功 / 失败由 TM_ANDROID.onAsync 回投 toast。 */
+      case 'scTest': case 'scSyncNow': case 'scPullNow': case 'scPushNow': {
+        var scArgs = {
+          url: state.settings.scUrl || '', user: state.settings.scUser || '',
+          pass: state.settings.scPass || ''
+        };
+        var scName = key === 'scTest' ? 'sc.test'
+          : key === 'scSyncNow' ? 'sc.sync'
+          : key === 'scPullNow' ? 'sc.pull' : 'sc.push';
+        var scRes = act(scName, scArgs) || {};
+        var scHint = key === 'scTest' ? '正在测试 SyncClipboard 连接…'
+          : key === 'scSyncNow' ? '正在双向同步…'
+          : key === 'scPullNow' ? '正在从服务器下载…' : '正在上传本机剪切板…';
+        toast(scRes.ok === false ? (scRes.msg || '操作失败') : (scRes.msg || scHint),
+          scRes.ok === false ? 'warn' : '');
+        return;
+      }
+      case 'scPushFile': {
+        var spk = act('sc.pick', {}) || {};
+        toast(spk.ok === false ? (spk.msg || '打不开文件选择器') : (spk.msg || '请选择要上传的图片或文件'));
+        return;
+      }
       case 'importData':
         if (B) { act('import', {}); toast('选择备份后需要输入导出时的 PIN 码解密'); return; }
         $('#import-file').click(); return;
@@ -2074,7 +2520,16 @@
       }
       case 'about-policy': openPrivacyPolicy(); return;
       case 'about-license': openLicenseSheet(); return;
+      case 'about-thanks': thanksSheet(); return;
       case 'about-terms': openTermsSheet(); return;
+      case 'check-update': checkUpdate(); return;
+      case 'open.url': {
+        var u = (el && el.getAttribute && el.getAttribute('data-url')) || '';
+        if (!u) { toast('链接无效', 'warn'); return; }
+        var rr = act('open.url', { url: u });
+        if (rr && rr.ok === false) toast(rr.msg || '打不开链接', 'warn');
+        return;
+      }
       case 'about-github': {
         act('open.url', { url: 'https://github.com/Snowix/Rewind' });
         toast('正在打开项目开源地址'); return;
@@ -2113,7 +2568,16 @@
         return;
       }
       /* 点内容本身即编辑（多选态下仍然是切换选中）。 */
-      case 'tl-range-pick': ui.tlRange = id; pruneSelection(); render(); return;
+      case 'tl-range-pick': ui.tlRange = id; ui.tlDay = ''; ui.tlFold = {}; pruneSelection(); render(); return;
+      /* 点日期行：折叠 / 展开当天；处于「全折叠」时只展开这一天，其余继续收起。 */
+      case 'tl-day-fold': {
+        if (ui.tlFoldLongPressed) { ui.tlFoldLongPressed = false; return; }
+        var tf = ui.tlFold || (ui.tlFold = {});
+        if (tf[id]) tlDayKeys().forEach(function (k) { tf[k] = k !== id; });
+        else tf[id] = true;
+        pruneSelection(); render();
+        return;
+      }
       case 'bulk-select-all': {
         var allIds = currentMultiIds();
         var allOn = allIds.length && allIds.every(function (x) { return !!ui.selected[x]; });
@@ -2130,6 +2594,35 @@
         }, '清空'); return;
       case 'tl-density':
         state.settings.density = id; save(); render(); return;
+      /* 剪切板多选：收藏的保留，只删没收藏的 */
+      case 'bulk-clip-delete': {
+        n = Object.keys(ui.selected);
+        if (!n.length) { toast('请先选择内容', 'warn'); return; }
+        var favN = n.filter(function (x) { return isFav(x); });
+        var delN = n.filter(function (x) { return !isFav(x); });
+        if (!delN.length) { toast('选中的内容都已收藏，先取消收藏再删除', 'warn'); return; }
+        confirmBox('删除所选剪切板内容',
+          '共 ' + delN.length + ' 条将被删除，不可撤销。' +
+          (favN.length ? '已收藏的 ' + favN.length + ' 条会保留。' : ''), function () {
+            act('clip.deleteMany', { ids: delN });
+            ui.multi = false; ui.multiKind = null; ui.selected = {};
+            toast('已删除 ' + delN.length + ' 条' + (favN.length ? '，保留收藏 ' + favN.length + ' 条' : ''));
+            reload(); render();
+          }, '删除'); return;
+      }
+      case 'bulk-clip-share': {
+        n = Object.keys(ui.selected);
+        if (!n.length) { toast('请先选择内容', 'warn'); return; }
+        var ordered = db.clips.slice().sort(function (a, b) { return b.ts - a.ts; })
+          .filter(function (c) { return !!ui.selected[c.id]; })
+          .map(function (c) { return c.text || c.name || ''; })
+          .filter(function (t) { return !!t; });
+        if (!ordered.length) { toast('所选内容没有可分享的文字', 'warn'); return; }
+        var sr = act('share.text', { text: ordered.join('\n\n') });
+        if (sr && sr.ok === false) toast(sr.msg || '分享失败', 'warn');
+        else toast(n.length > 1 ? '已合并 ' + n.length + ' 条内容分享' : '正在分享');
+        return;
+      }
       case 'multi-exit':
         ui.multi = false; ui.multiKind = null; ui.selected = {};
         ui.toolMenu = null; ui.groupMenu = null; render(); return;
@@ -2203,6 +2696,126 @@
 
       /* 摘要集 */
       /* 分组筛选 —— 只切状态重渲染，不写库。 */
+      case 'clip-text-edit': {
+        if (ui.multi) {
+          if (ui.selected[id]) delete ui.selected[id]; else ui.selected[id] = 1;
+          render(); return;
+        }
+        var cte = find(db.clips, id);
+        if (!cte) return;
+        clipEditSheet(cte);
+        return;
+      }
+      case 'clip-edit': case 'clip-text-edit-open': {
+        var ce = find(db.clips, id);
+        if (ce) clipEditSheet(ce);
+        return;
+      }
+      case 'clip-edit-save': {
+        var cv = (document.getElementById('f-clip-edit') || {}).value;
+        if (cv === undefined) return;
+        var cer = act('clip.edit', { id: id, text: cv }) || {};
+        if (cer.ok === false) { toast(cer.msg || '保存失败', 'warn'); return; }
+        closeSheet(); reload(); render(); toast('已保存修改'); return;
+      }
+      case 'clip-group': ui.clipGroup = id || 'all'; pruneSelection(); render(); return;
+      case 'clip-group-open': clipGroupSheet(find(db.clips, id)); return;
+      case 'clip-group-pick': {
+        act('clip.group', { id: id, group: (el && el.getAttribute('data-group')) || '' });
+        closeSheet(); reload(); render(); toast('已分组'); return;
+      }
+      case 'clip-group-save': {
+        var ng = (($('#f-clip-group') || {}).value || '').trim();
+        if (!ng) { toast('请输入分组名', 'warn'); return; }
+        act('clip.group', { id: id, group: ng });
+        closeSheet(); reload(); render(); toast('已分组到「' + ng + '」'); return;
+      }
+      case 'clip-read':
+        r = act('clip.readCurrent', {}); if (r && r.ok === false) toast(r.msg || '未读到新内容', 'warn');
+        else toast('已保存剪切板内容'); reload(); render(); return;
+      case 'clip-add':
+        openSheet('<div class="sheet-head"><strong>新增剪切板内容</strong><button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+          '<div class="field"><label>内容</label><textarea id="f-clip-text" class="note-area" placeholder="粘贴或输入文字…"></textarea></div>' +
+          '<div class="sheet-actions"><button class="btn" data-act="sheet-close">取消</button><button class="btn primary" data-act="clip-save">保存</button></div>'); return;
+      case 'clip-save':
+        s = ($('#f-clip-text') || {}).value || ''; if (!s.trim()) { toast('内容不能为空', 'warn'); return; }
+        act('clip.add', { text: s }); closeSheet(); reload(); render(); toast('已保存'); return;
+      case 'clip-copy':
+        copy((find(db.clips, id) || {}).text || ''); render(); return;
+      /* 图片 / 文件记录 —— 打开、上传、下载都交给原生，网页只发 id。 */
+      /* 多选态下点图片 / 文件卡片本体是「勾选」，不再打开预览。 */
+      case 'clip-open':
+        if (ui.multi) { if (ui.selected[id]) delete ui.selected[id]; else ui.selected[id] = 1; render(); return; }
+        actResult('clip.open', { id: id }, ''); return;
+      case 'clip-upload':
+        actResult('clip.upload', { id: id }, '已上传到 SyncClipboard'); return;
+      case 'clip-download':
+        actResult('clip.download', { id: id }, '已下载'); return;
+      case 'clip-snip':
+        s = find(db.clips, id);
+        if (s) { act('clip.toSnippet', { id: id }); closeSheet(); reload(); render(); toast('已存入摘要集'); }
+        return;
+      case 'clip-fav': {
+        state.clipFav = state.clipFav || {};
+        state.clipFav[id] = !state.clipFav[id];
+        if (!state.clipFav[id]) delete state.clipFav[id];
+        render();
+        toast(isFav(id) ? '已收藏，这条不会被删除' : '已取消收藏');
+        return;
+      }
+      case 'clip-group-add': {
+        openSheet('<div class="sheet-head"><strong>新建分组</strong>' +
+          '<button class="icon-btn" data-act="sheet-close">' + ic('x') + '</button></div>' +
+          '<label class="ai-fld"><span>分组名称</span>' +
+          '<input id="f-clip-grp-new" class="text-input" placeholder="例：地址 / 工作 / 常用" data-no-swipe></label>' +
+          '<div class="sheet-actions"><button class="btn" data-act="sheet-close">取消</button>' +
+          '<button class="btn primary" data-act="clip-group-add-save">新建</button></div>');
+        return;
+      }
+      case 'clip-group-add-save': {
+        var gn = (($('#f-clip-grp-new') || {}).value || '').trim();
+        if (!gn) { toast('分组名不能为空', 'warn'); return; }
+        state.clipGroups = state.clipGroups || [];
+        if (state.clipGroups.indexOf(gn) < 0) state.clipGroups.push(gn);
+        if (state.deletedClipGroups) {
+          var dg = state.deletedClipGroups.indexOf(gn);
+          if (dg >= 0) state.deletedClipGroups.splice(dg, 1);
+        }
+        ui.clipGroup = gn;
+        closeSheet();
+        render();
+        toast('已新建分组「' + gn + '」');
+        return;
+      }
+      case 'clip-del': {
+        if (isFav(id)) { toast('已收藏的内容不能直接删除，先取消收藏', 'warn'); return; }
+        var cd = find(db.clips, id) || {};
+        var cprev = String(cd.text || '').replace(/\s+/g, ' ').slice(0, 28);
+        confirmBox('删除剪切板内容', '将删除「' + (cprev || '这条内容') + '」，不可撤销。', function () {
+          act('clip.delete', { id: id }); reload(); render(); toast('已删除');
+        }, '删除'); return;
+      }
+
+      /* snippets */
+      case 'clip-refresh': {
+        /* 「刷新」应先向系统读一次当前剪切板，再重读本地库：
+           只 reload() 的话，用户在别处复制完进来点刷新，看起来就像「读不到」。 */
+        var crr = act('clip.readCurrent', {}) || {};
+        reload(); render();
+        /* 开了 SyncClipboard 时，刷新顺带跑一轮双向同步；结果由 onAsync 回投。 */
+        if (B && state.settings.scEnable) {
+          act('sc.sync', {
+            url: state.settings.scUrl || '', user: state.settings.scUser || '',
+            pass: state.settings.scPass || ''
+          });
+        }
+        toast(crr.ok === false ? (crr.msg || '没有读到新的剪切板内容') : (crr.msg || '已刷新剪切板'),
+          crr.ok === false ? 'warn' : '');
+        return;
+      }
+      case 'clip-view': ui.clipView = id; render(); return;
+      /* 剪切板页「刷新」= 重读本机记录 + 已开启时的即时同步。 */
+
       case 'snip-view': ui.snipView = id; render(); return;
       case 'snip-group': ui.snipGroup = id; pruneSelection(); render(); return;
       case 'snip-add': snippetSheet(null); return;
@@ -2328,8 +2941,8 @@
 
       /* 通知笺 */
       case 'notify-cat': ui.notifyCat = id; pruneSelection(); render(); return;
-      case 'notify-app-pick': ui.notifyApp = id; render(); return;
-      case 'notify-range-pick': ui.notifyRange = id; render(); return;
+      case 'notify-app-pick': ui.notifyApp = id; pruneSelection(); render(); return;
+      case 'notify-range-pick': ui.notifyRange = id; pruneSelection(); render(); return;
       case 'notify-restore':
         r = act('notify.restore', { id: id });
         toast(r && r.ok === false ? (r.msg || '恢复失败') : (r && r.msg) || '已恢复到通知栏', r && r.ok === false ? 'warn' : '');
@@ -2470,6 +3083,18 @@
         /* 弹窗是叠在上一层弹窗上的，返回只退一层。 */
         if (sheetBack()) return;
         closeSheet(); return;
+      case 'shizuku-request': {
+        var sq = act('shizuku.request', {}) || {};
+        toast(sq.msg || '已向 Shizuku 请求授权', sq.ok === false ? 'warn' : '');
+        /* 授权对话框是异步的；这里先刷一次状态，点「允许」后由 shizukuResult 再刷。 */
+        setTimeout(function () { if (ui.shizukuOpen) shizukuSheet(); }, 1500);
+        return;
+      }
+      case 'shizuku-open': {
+        var so = act('shizuku.open', {}) || {};
+        toast(so.msg || '已打开 Shizuku', so.ok === false ? 'warn' : '');
+        return;
+      }
       case 'sheet-full': {
         /* 全屏编辑开关（摘要集编辑弹窗右上角）。 */
         var sh = document.querySelector('#sheet-layer .sheet');
@@ -2578,10 +3203,11 @@
       }
       if (ui.multi) {
         var rec = tgt && tgt.closest ? tgt.closest('.record') : null;
+        var cl = tgt && tgt.closest ? tgt.closest('[data-clip]') : null;
         var sn = tgt && tgt.closest ? tgt.closest('[data-snip]') : null;
         var nt = tgt && tgt.closest ? tgt.closest('[data-notify]') : null;
-        var pickEl = rec || sn || nt;
-        var pickAttr = rec ? 'data-rec' : sn ? 'data-snip' : 'data-notify';
+        var pickEl = rec || cl || sn || nt;
+        var pickAttr = rec ? 'data-rec' : cl ? 'data-clip' : sn ? 'data-snip' : 'data-notify';
         if (pickEl) {
           var pid = pickEl.getAttribute(pickAttr);
           if (ui.selected[pid]) delete ui.selected[pid]; else ui.selected[pid] = 1;
@@ -2719,21 +3345,26 @@
       }
     });
 
-    /* 长按：记录 / 通知 -> 多选，片段 -> 拖动排序或多选 */
+    /* 长按：记录 / 剪切板 / 通知 -> 多选，片段 -> 拖动排序或多选 */
     var press = null;
     function startPress(e) {
       if (ui.searchOpen) return;
       var rec = e.target.closest && e.target.closest('.record');
       var snip = e.target.closest && e.target.closest('.snip');
       var note = e.target.closest && e.target.closest('[data-notify]');
-      if (!rec && !snip && !note) return;
+      var clip = e.target.closest && e.target.closest('[data-clip]');
+      if (!rec && !snip && !note && !clip) return;
       var pt = e.touches ? e.touches[0] : e;
-      press = { x: pt.clientX, y: pt.clientY, rec: rec, snip: snip, note: note, moved: false };
+      press = { x: pt.clientX, y: pt.clientY, rec: rec, snip: snip, note: note, clip: clip, moved: false };
       press.timer = setTimeout(function () {
         if (!press || press.moved) return;
         if (press.rec && !ui.multi) {
           ui.multi = true; ui.multiKind = 'records'; ui.selected = {};
           ui.selected[press.rec.getAttribute('data-rec')] = 1;
+          render(); toast('已进入多选模式');
+        } else if (press.clip) {
+          ui.multi = true; ui.multiKind = 'clips'; ui.selected = {};
+          ui.selected[press.clip.getAttribute('data-clip')] = 1;
           render(); toast('已进入多选模式');
         } else if (press.snip) {
           if (ui.snipSort) startDragSort(press.snip);
@@ -2767,7 +3398,7 @@
     viewEl.addEventListener('mouseup', endPress);
     viewEl.addEventListener('contextmenu', function (e) {
       if (e.target.closest('.record') || e.target.closest('.snip') || e.target.closest('[data-notify]') ||
-          e.target.closest('.reward-qr')) e.preventDefault();
+          e.target.closest('[data-clip]') || e.target.closest('.reward-qr')) e.preventDefault();
     });
 
     /* 长按应用卡片 → 管理菜单。按钮区域不算，否则点圈圈也会被长按吃掉。 */
@@ -3107,13 +3738,23 @@
   /* 前台静默刷新：原生采集服务在后台直接写库，这里每 3 秒重读一次，
      数据签名变化才重绘并保留滚动位置；不再需要下拉刷新或打开侧栏才出现。 */
   function currentMultiIds() {
+    if (ui.multiKind === 'clips') return visibleClips().map(function (c) { return c.id; });
     if (ui.multiKind === 'snippets') return srcFiltered(db.snippets)
       .filter(function (s) { return ui.snipGroup === 'all' || s.group === ui.snipGroup; })
       .map(function (s) { return s.id; });
-    if (ui.multiKind === 'notifications') return srcFiltered(db.notifications)
-      .filter(function (n) { return ui.notifyCat === 'all' || n.category === ui.notifyCat; })
-      .map(function (n) { return n.id; });
-    /* 拾光库已移除，全选只作用于时光轴当前可见集合。 */
+    if (ui.multiKind === 'notifications') {
+      /* 全选后的集合必须和屏幕上看到的完全一致 —— 应用、时间两栏筛选
+         以前没算进来，全选后切应用再删除会连带删掉看不见的条目。 */
+      var nowN = Date.now();
+      return srcFiltered(db.notifications).filter(function (n) {
+        if (ui.notifyCat !== 'all' && n.category !== ui.notifyCat) return false;
+        if (ui.notifyApp !== 'all' && (n.app || n.pkg || 'other') !== ui.notifyApp) return false;
+        if (ui.notifyRange === 'today') return dayKey(n.ts) === dayKey(nowN);
+        if (ui.notifyRange === '7d') return nowN - safeTs(n.ts) <= 7 * 86400000;
+        if (ui.notifyRange === '30d') return nowN - safeTs(n.ts) <= 30 * 86400000;
+        return true;
+      }).map(function (n) { return n.id; });
+    }
     return srcFiltered(timelineList()).map(function (r) { return r.id; });
   }
   /** 多选态下切换筛选，把不在新筛选里的勾选丢掉 —— 否则「已选 N 项」
@@ -3142,7 +3783,7 @@
     render: render, go: go, state: state, ui: ui, db: db, act: act, reload: reload, toast: toast,
     /* 原生层在 onPageFinished 调用，作为 localStorage 视图恢复的兜底。 */
     restoreView: function (v) {
-      var allow = ['timeline', 'notifications', 'snippets', 'apps', 'settings', 'insights', 'about'];
+      var allow = ['timeline', 'notifications', 'clipboard', 'snippets', 'apps', 'settings', 'insights', 'about'];
       if (v === 'starred') v = 'timeline';
       if (allow.indexOf(v) >= 0 && v !== ui.view) go(v);
     },
@@ -3173,9 +3814,21 @@
     closeDetailOnly: closeDetailOnly, closeDrawerOnly: closeDrawerOnly, closeDrawers: closeDrawers,
     openPrivacyPolicy: openPrivacyPolicy, privacyPolicyHTML: privacyPolicyHTML,
     srcBar: srcBar, srcDot: srcDot, srcFiltered: srcFiltered,
-    cleanupSheet: cleanupSheet, techStackHTML: techStackHTML, save: save
+    cleanupSheet: cleanupSheet, techStackHTML: techStackHTML, save: save,
+    thanksSheet: thanksSheet, openLicenseSheet: openLicenseSheet,
+    /* 原生在 Shizuku 授权对话框点完后回投 */
+    shizukuResult: function (granted, status) {
+      toast(granted ? '已获得 Shizuku 授权，剪切板改为后台可读' : (status || '未获得 Shizuku 授权'),
+        granted ? '' : 'warn');
+      reload();
+      if (ui.shizukuOpen) shizukuSheet();
+    }
   };
   window.TM_ANDROID = window.TM_ANDROID || {};
+  /* SyncClipboard 等后台动作的完成回调（原生线程跑完 HTTP 后回投到这里）。 */
+  window.TM_ANDROID.onAsync = function (name, success, msg) {
+    toast(msg || (success ? '操作完成' : '操作失败'), success ? '' : 'warn');
+  };
   /* 返回键逐层回退并回报是否已处理；原生只在返回 false 时才真正退出。 */
   window.TM_ANDROID.back = function () {
     if (ui.lock) return false;

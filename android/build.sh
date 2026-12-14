@@ -4,7 +4,7 @@
 #  Pure Android SDK toolchain. No Gradle, no AndroidX, no network.
 #
 #  用法： bash build.sh            → dev 包（默认，dist/Rewind-dev-…apk）
-#         bash build.sh release    → 正式包（dist/Rewind-1.0.0_github_release-arm64-v8a.apk）
+#         bash build.sh release    → 正式包（dist/Rewind-1.1.0_github_release-arm64-v8a.apk）
 #  只有明确要求 release 时才构建 release。
 # ============================================================
 set -euo pipefail
@@ -18,12 +18,12 @@ case "$MODE" in
   dev|debug|"") MODE=dev ;;
   *) echo "未知构建模式：$MODE（只支持 dev / release）" >&2; exit 2 ;;
 esac
-VERSION_CODE=1
+VERSION_CODE=2
 if [ "$MODE" = release ]; then
-  VERSION_NAME="1.0.0_github_release"
-  OUT="dist/Rewind-1.0.0_github_release-arm64-v8a.apk"
+  VERSION_NAME="1.1.0_github_release"
+  OUT="dist/Rewind-1.1.0_github_release-arm64-v8a.apk"
 else
-  VERSION_NAME="1.0.0_github_release dev"
+  VERSION_NAME="1.1.0_github_release dev"
   OUT="dist/Rewind-dev-arm64-v8a.apk"
 fi
 
@@ -33,7 +33,12 @@ PLATFORM="$SDK/platforms/android-35/android.jar"
 NDK="$SDK/ndk/30.0.16248370"
 NDK_BIN="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin"
 KS="build/rewind-release.jks"
-KS_PASS="rewind-local-build"
+# 签名口令不入库：构建前 export REWIND_KS_PASS=<本地 keystore 口令>
+if [ -z "${REWIND_KS_PASS:-}" ]; then
+  echo "缺少签名口令：请先 export REWIND_KS_PASS=<本地 keystore 口令> 再构建。" >&2
+  exit 2
+fi
+KS_PASS="$REWIND_KS_PASS"
 
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$1"; }
 

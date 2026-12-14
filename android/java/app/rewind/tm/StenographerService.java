@@ -55,6 +55,9 @@ public class StenographerService extends AccessibilityService {
     private final Handler mTickHandler = new Handler(Looper.getMainLooper());
     /** 补读页回环屏蔽的看门狗定时器（与 mTick 分开，避免被 flush 逻辑干扰）。 */
     private final Handler mClipHandler = new Handler(Looper.getMainLooper());
+    /* R275：剪贴板采集 —— 复制发生时落库到剪切板页，不再 2 秒轮询 */
+    private ClipboardManager mClipboard;
+    private ClipboardManager.OnPrimaryClipChangedListener mClipListener;
     private final Runnable mTick = new Runnable() {
         @Override public void run() {
             try {
@@ -119,6 +122,20 @@ public class StenographerService extends AccessibilityService {
         sInstance = this;
         Store.get(this);
         Prefs.reload(this);
+        /* R275：注册剪贴板变化监听，复制即入库 */
+        try {
+            mClipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (mClipboard != null) {
+                mClipListener = () -> {
+                    try { onClipboardChanged(this); } catch (Throwable ignored) { }
+                };
+                mClipboard.addPrimaryClipChangedListener(mClipListener);
+                DiagLog.i(this, "Clip", "listener registered");
+            }
+            /* 授权了 Shizuku 就额外在 shell 进程注册一份系统监听：
+               Android 10+ 后台普通应用读剪贴板会被拒，shell 身份不受这个限制。 */
+            ClipboardShizuku.start(this);
+        } catch (Throwable ignored) { }
         /* 用 Activity 生命周期精确跟踪前台状态，替代「先读失败再补读」的回环。 */
         try {
             getApplication().registerActivityLifecycleCallbacks(
@@ -469,11 +486,150 @@ public class StenographerService extends AccessibilityService {
 
     @Override public boolean onUnbind(Intent intent) { flush(); return super.onUnbind(intent); }
     @Override public void onDestroy() {
+        try {
+            if (mClipboard != null && mClipListener != null)
+                mClipboard.removePrimaryClipChangedListener(mClipListener);
+        } catch (Throwable ignored) { }
         mTickHandler.removeCallbacks(mTick);
         flush();
         DiagLog.w(this, "Service", "accessibility service destroyed");
         sInstance = null;
         super.onDestroy();
+    }
+
+    /** 剪贴板出现真实变化的统一入口。
+     *  Shizuku shell 服务可用时优先从 shell 进程读；不可用或这一次读失败，
+     *  仍回落到本进程直读 —— 后者在后台可能被系统拒绝，但失败只是返回 false，
+     *  不能因为「shell 在但读失败」就整条放弃（ROM 差异下会一条都记不到）。 */
+    static void onClipboardChanged(Context c) {
+        ClipboardShizuku.start(c);
+        boolean shellOk = ClipboardShizuku.available();
+        if (shellOk) {
+            String shellText = ClipboardShizuku.read();
+            if (shellText != null) {
+                DiagLog.i(c, "Clip", "shell read len=" + shellText.length());
+                storeClipText(c, shellText);
+                return;
+            }
+            /* 读空了（剪贴板正被别的应用写 / 刚连上还没就绪 / shell 侧被 ROM 拦），
+               落到下面的直读；直读也失败再按 shell 重试。 */
+            DiagLog.w(c, "Clip", "shell read failed, fallback to direct");
+        }
+        /* 不再用「前台标记」当闸门：无障碍服务可能比 Activity 先启动或后重启，
+           那个标记会长期停在 false，前台复制也会被误判成后台。 */
+        boolean direct = readClipboardNow(c);
+        DiagLog.i(c, "Clip", "direct read=" + direct + " shell=" + shellOk);
+        if (direct) return;
+        if (shizukuGranted()) retryShellRead(c, 4);
+    }
+
+    /** 剪贴板补读重试 —— 只保留最新一次复制的那组重试，避免多次复制互相覆盖。 */
+    private static final Handler sClipRetry = new Handler(Looper.getMainLooper());
+    private static int sRetrySeq;
+
+    private static boolean shizukuGranted() {
+        try { return ShizukuShell.granted(); } catch (Throwable t) { return false; }
+    }
+
+    private static void retryShellRead(Context c, int times) {
+        final Context app = c.getApplicationContext();
+        final int seq = ++sRetrySeq;
+        for (int i = 0; i < times; i++) {
+            final long delay = 200L * (1L << i);   /* 200 / 400 / 800 / 1600ms */
+            sClipRetry.postDelayed(() -> {
+                if (seq != sRetrySeq) return;      /* 期间又复制了新的，放弃这一轮 */
+                try {
+                    ClipboardShizuku.start(app);
+                    if (!ClipboardShizuku.available()) return;
+                    String t = ClipboardShizuku.read();
+                    if (t != null && !t.equals(Prefs.lastClip(app))) {
+                        sRetrySeq++;               /* 读到了，后面的重试作废 */
+                        storeClipText(app, t);
+                    }
+                } catch (Throwable ignored) { }
+            }, delay);
+        }
+    }
+
+    /** Shizuku UserService 里的系统监听回调（后台线程）。 */
+    public static void onShellClipChanged() {
+        Context c = sInstance;
+        if (c == null) c = ClipboardShizuku.appContext();
+        if (c == null) return;
+        String text = ClipboardShizuku.read();
+        if (text == null) { readClipboardNow(c); return; }
+        storeClipText(c, text);
+    }
+
+    /** R275：读取当前系统剪贴板并入库（剪切板页用） */
+    public static void captureClipboardNow(Context c) {
+        /* shell 链路在时从 shell 进程读，避免后台被系统拒绝的无效访问。 */
+        if (ClipboardShizuku.available()) {
+            String text = ClipboardShizuku.read();
+            if (text != null) {
+                DiagLog.i(c, "Clip", "manual shell read len=" + text.length());
+                storeClipText(c, text);
+                return;
+            }
+        }
+        boolean ok = readClipboardNow(c);
+        DiagLog.i(c, "Clip", "manual direct read=" + ok);
+    }
+
+    private static boolean readClipboardNow(Context c) {
+        try {
+            if (c == null) return false;
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return false;
+            ClipData cd = cm.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0) return false;
+            /* 剪切板里是图片时交给 SyncClipboard 按 Image 同步，不当成 content:// 文本入库。 */
+            try {
+                ClipData.Item item = cd.getItemAt(0);
+                android.net.Uri u = item.getUri();
+                if (u != null) {
+                    String mime = cd.getDescription() == null ? null : cd.getDescription().getMimeType(0);
+                    String real = null;
+                    try { real = c.getContentResolver().getType(u); } catch (Throwable ignored) { }
+                    String m = (mime != null && !mime.isEmpty()) ? mime : real;
+                    if (m != null && m.startsWith("image/")) {
+                        SyncClipboard.onLocalImage(c, u.toString());
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) { }
+            CharSequence cs = cd.getItemAt(0).coerceToText(c);
+            if (cs == null || cs.length() == 0) return false;
+            storeClipText(c, cs.toString().trim());
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    /** R275：文字剪切板去重用 Prefs.lastClip + Store.addClip 入库 */
+    static void storeClipText(Context c, String text) {
+        if (c == null || text == null) return;
+        text = text.trim();
+        if (text.length() < 2 || text.equals(Prefs.lastClip(c))) {
+            DiagLog.i(c, "Clip", "skip len=" + text.length()
+                    + (text.equals(Prefs.lastClip(c)) ? " (same as lastClip)" : " (too short)"));
+            return;
+        }
+        Prefs.setLastClip(c, text);
+        /* 本机新复制的文字推给 SyncClipboard；远端下载先写 lastClip，不会回到这里。 */
+        try {
+            if (Prefs.clipHistorySync()) SyncClipboard.onLocalClip(c, text);
+            else SyncClipboard.markPending(c, text);
+        } catch (Throwable ignored) { }
+        try {
+            Store.get(c).addClip(text, System.currentTimeMillis());
+            DiagLog.i(c, "Clip", "stored len=" + text.length());
+        } catch (Throwable t) {
+            DiagLog.w(c, "Clip", "store failed: " + t);
+        }
+        try {
+            c.sendBroadcast(new Intent(ACTION_RECORDS_CHANGED)
+                    .putExtra(EXTRA_CATS, "clipboard").setPackage(c.getPackageName()));
+        } catch (Throwable ignored) { }
     }
 
     /** 账号填充：只遍历 TYPE_APPLICATION 窗口，跳过通知栏与其它悬浮层；

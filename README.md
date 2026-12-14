@@ -6,10 +6,10 @@
 
 [English](README.en.md) · **简体中文**
 
-![Release](https://img.shields.io/badge/release-1.0.0-2ea043?style=flat-square&logo=github&logoColor=white)
+![Release](https://img.shields.io/badge/release-1.1.0-2ea043?style=flat-square&logo=github&logoColor=white)
 ![Platform](https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3ddc84?style=flat-square&logo=android&logoColor=white)
 ![ABI](https://img.shields.io/badge/ABI-arm64--v8a-555?style=flat-square&logo=android&logoColor=white)
-![Offline](https://img.shields.io/badge/100%25-offline-e8a33d?style=flat-square&logo=shield&logoColor=white)
+![Offline by default](https://img.shields.io/badge/offline%20by%20default-e8a33d?style=flat-square&logo=shield&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-1f6feb?style=flat-square&logo=gnu&logoColor=white)
 
 <img src="docs/screenshots/timeline.png" alt="时光轴" height="360">
@@ -26,7 +26,7 @@
 
 拾光机（Rewind）是一台装进口袋的时光机：它借无障碍服务在后台安静记下你敲过的字、复制过的内容、收到的通知等内容，需要时按时间、按应用或关键词就能翻回来，重新复制、再次使用，或者变成一段可引用的摘要。
 
-它不联网、不注册、不上传、不含任何统计或广告 SDK。装完即用，卸载即清空。
+默认不联网、不注册、不上传，不含任何统计或广告 SDK；只有你主动开启 SyncClipboard 后才会访问自己填写的服务器。装完即用，卸载即清空。
 
 ## 功能
 
@@ -57,6 +57,16 @@
 <tr>
 <td width="50%" valign="top">
 
+### 📋 剪切板
+
+- 自动采集复制过的文字，按时间倒序保存
+- 手动新增、点内容编辑、复制、收藏、分组、删除
+- 列表 / 网格两种视图与分组筛选，长按多选批量整理
+- 可选的 SyncClipboard 同步：文字、图片、文件与分组，连接你自己的服务器
+
+</td>
+<td width="50%" valign="top">
+
 ### 📚 摘要集
 
 - 随手存下常用文字，分组管理、拖动排序
@@ -64,6 +74,8 @@
 - 与时光轴互通：把一段输入记录直接收成片段
 
 </td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 
 ### 🗂 应用管理
@@ -73,8 +85,6 @@
 - 忽略名单与通知黑名单，一键开关
 
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 
 ### 📊 洞察
@@ -84,7 +94,9 @@
 - 全部统计在本机算完，不出设备
 
 </td>
-<td width="50%" valign="top">
+</tr>
+<tr>
+<td colspan="2" valign="top">
 
 ### ⚙️ 设置与关于
 
@@ -92,6 +104,7 @@
 - 应用锁 PIN（6–8 位）+ 生物识别兜底
 - **加密备份与恢复**：PBKDF2 12 万次派生 + AES-256-GCM
 - 记录保留时长与数量上限、权限直达、详细日志导出
+- 常驻通知栏、Shizuku 授权、检查更新
 
 </td>
 </tr>
@@ -105,13 +118,12 @@
 
 ## 安装
 
-下载 [Releases](https://github.com/Snowix/Rewind/releases) 里的 `Rewind-1.0.0_github_release-arm64-v8a.apk` 直接安装。
+下载 [Releases](https://github.com/Snowix/Rewind/releases) 里的安装包直接安装。
 
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | Android 8.0（API 26）及以上 |
 | 架构 | arm64-v8a |
-| 体积 | 约 540 KB |
 | 权限 | 首次启动会引导开启「无障碍服务」与「通知使用权」，其余可选 |
 
 首次使用建议：开启无障碍 → 允许通知读取 → 在最近任务里锁定本应用、加入电池优化白名单，避免后台采集被系统或清理软件杀掉。
@@ -130,13 +142,13 @@
 ```bash
 cd android
 bash build.sh            # 调试包 → dist/Rewind-dev-arm64-v8a.apk
-bash build.sh release    # 正式包 → dist/Rewind-1.0.0_github_release-arm64-v8a.apk
+bash build.sh release    # 正式包 → dist/Rewind-1.1.0_github_release-arm64-v8a.apk
 ```
 
 依赖：Android SDK（build-tools 36、platform android-35）、NDK 27+、Python 3。
 构建脚本会生成图标与网页资源、aapt2 编译链接、javac、d8、编译 `libtmdiff.so`、组装 APK 并完成 v1/v2/v3 签名与校验。
 
-> 仓库不含签名密钥。升级安装需使用与已发布版本相同的 keystore，请自行生成并妥善保管，替换 `build.sh` 中的签名配置。
+> 仓库不含签名密钥。构建 release 前先 `export REWIND_KS_PASS=<你的 keystore 口令>`；升级安装需使用与已发布版本相同的 keystore，请自行生成并妥善保管，必要时替换 `build.sh` 中的签名配置。
 
 ### 目录结构
 
@@ -145,10 +157,11 @@ web/                     网页层真源（可直接用浏览器打开预览）
 android/
   AndroidManifest.xml    组件与权限声明
   build.sh               构建脚本
-  java/app/rewind/tm/    原生实现（18 个类）
+  java/app/rewind/tm/    原生实现（27 个类）
   jni/tm_diff.cpp        逐帧差异计算
   res/                   主题、图标、无障碍配置
   tools/                 图标生成、资源准备、APK 组装
+  libs/                  第三方依赖（Shizuku API，Apache-2.0）
   assets/www/            构建时由 web/ 注入
 docs/screenshots/        README 预览图
 ```
@@ -156,3 +169,8 @@ docs/screenshots/        README 预览图
 ## 许可
 
 本项目采用 GNU Affero General Public License v3.0（AGPLv3） 开源。
+
+## 致谢
+
+- **Type Machine** —— 拾光机的想法来源。
+- **QuickClipboard** —— 「剪切板」页的交互设计参考，未使用其任何代码。

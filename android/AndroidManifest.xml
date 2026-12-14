@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.rewind.tm"
-    android:versionCode="1"
-    android:versionName="1.0.0_github_release">
+    android:versionCode="2"
+    android:versionName="1.1.0_github_release">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -10,6 +10,15 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- SyncClipboard：只在你主动开启后访问自己填写的服务器 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Shizuku 服务端只给「声明了 API_V23 权限」的包推 binder：
+         requestedPermissions 里没有它就被静默跳过，客户端永远收不到 binder。
+         声明本身不会弹授权框，授权仍由用户在 Shizuku 管理器里决定。 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- 常驻通知栏前台服务（采集开关与立即同步） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 应用管理需要读取已安装应用列表，用于显示图标与名称 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- 电池优化白名单：避免无障碍采集服务被系统冻结 -->
@@ -268,6 +277,27 @@
             </intent-filter>
         </service>
 
+        <!-- 常驻通知栏：采集开关 + SyncClipboard 立即同步 -->
+        <service
+            android:name=".QuickService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local quick controls for capture toggle and clipboard sync" />
+        </service>
+
+        <receiver
+            android:name=".QuickActionReceiver"
+            android:exported="false" />
+
+        <!-- SyncClipboard 收到的图片 / 文件交给系统查看器打开 -->
+        <provider
+            android:name=".FileOpenProvider"
+            android:authorities="app.rewind.tm.fileopen"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true"
@@ -279,6 +309,19 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- Shizuku 客户端 Provider —— Shizuku 管理器通过它把服务 binder 推给本应用。
+             authority 可自定，但必须 exported + 单进程，否则 attachInfo() 会抛异常。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="app.rewind.tm.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
 
         <receiver
             android:name=".CleanupReceiver"

@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PORTAL = 4207;
     private static final int REQ_PICK_DIR = 4208;
     private static final int REQ_GALLERY = 4209;
+    private static final int REQ_SC_PICK = 4233;
     private static final int REQ_VAULT_IMPORT = 4210;
     private static final int REQ_BM_IMPORT = 4219;
     /* 原来和 REQ_BM_IMPORT 撞成同一个值，导入书签会被当成截屏结果处理 */
@@ -461,7 +462,7 @@ public class MainActivity extends Activity {
     }
 
     /** Android 13+ 常驻通知需要 POST_NOTIFICATIONS，开启设置后只申请一次。 */
-    private void ensureNotifPermission() {
+    public void ensureNotifPermission() {
         if (mNotifAsked || Build.VERSION.SDK_INT < 33) return;
         if (!Prefs.persistentNotification()) return;
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -647,7 +648,12 @@ public class MainActivity extends Activity {
 
     /** 权限状态点击直达：无障碍 / 通知使用权 / 通知显示 / 电池优化 / 厂商自启动。 */
     /** 打开外部链接（设置里「去装 Shizuku」用）。 */
-
+    public void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) { toast("没有能打开链接的应用"); }
+    }
 
     public void openSystem(String kind) {
         try {
@@ -1019,6 +1025,19 @@ public class MainActivity extends Activity {
         catch (Throwable t) { toast("无法打开文件选择器"); }
     }
 
+    /** SyncClipboard 上传附件：选 1 个按原类型传，选多个打包成「分组」。 */
+    public void pickScUpload() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, REQ_SC_PICK);
+        } catch (Throwable t) { toast("无法打开文件选择器"); }
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -1035,6 +1054,37 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> toast(saved ? "详细日志已保存" : "日志保存失败"));
                 }).start();
             }
+            return;
+        }
+        if (req == REQ_SC_PICK) {
+            if (res != RESULT_OK || data == null) return;
+            final java.util.List<String> uris = new java.util.ArrayList<>();
+            if (data.getClipData() != null) {
+                android.content.ClipData cd = data.getClipData();
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    Uri u = cd.getItemAt(i).getUri();
+                    if (u != null) uris.add(u.toString());
+                }
+            } else if (data.getData() != null) uris.add(data.getData().toString());
+            if (uris.isEmpty()) return;
+            for (String u : uris) {
+                try {
+                    getContentResolver().takePersistableUriPermission(Uri.parse(u),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Throwable ignored) { }
+            }
+            toast(uris.size() > 1 ? "正在打包上传分组…" : "正在上传文件…");
+            new Thread(() -> {
+                final String msg;
+                try {
+                    msg = uris.size() > 1 ? SyncClipboard.pushGroup(this, uris, null)
+                            : SyncClipboard.pushUri(this, uris.get(0), null);
+                } catch (Throwable t) {
+                    runOnUiThread(() -> toast("上传失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage())));
+                    return;
+                }
+                runOnUiThread(() -> toast(msg));
+            }, "rewind-sc-pick").start();
             return;
         }
         if (req != REQ_IMPORT) return;
@@ -1054,6 +1104,15 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> toast("读取备份失败：" + e.getMessage()));
             }
         }).start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(req, perms, grants);
+        if (req == REQ_QUICK_NOTIF || req == REQ_POST_NOTIF) {
+            /* 用户刚给了通知权限，常驻通知栏按设置立刻拉起。 */
+            try { QuickService.sync(this); } catch (Throwable ignored) { }
+        }
     }
 
     /** 导入恒要求输入导出时的 PIN 码；即使本机已改 PIN，旧备份仍需旧 PIN 解密。 */

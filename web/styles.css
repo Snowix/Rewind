@@ -1044,6 +1044,22 @@ select:focus,.text-input:focus { border-color:var(--accent); }
 .clip-foot .data-actions { gap:0; margin-left:auto; }
 .clip-foot .data-actions .icon-btn.sm { width:26px; height:26px; border-radius:8px; }
 .clip-foot .data-actions .icon-btn.sm .icon { width:14px; height:14px; }
+/* 剪切板里的图片只给预览、文件只给名称（内容本体不进软件） */
+.clip-media { margin:4px 0 2px; border-radius:12px; overflow:hidden; background:var(--surface-2);
+  display:flex; align-items:center; justify-content:center; max-height:200px; }
+.clip-media img { display:block; max-width:100%; max-height:200px; object-fit:contain; }
+.clip-media-ph { display:grid; place-items:center; width:100%; height:110px; color:var(--muted); }
+.clip-media-ph .icon { width:28px; height:28px; }
+.clip-file { display:flex; align-items:center; gap:10px; padding:3px 0; }
+.clip-file-ic { flex:none; width:34px; height:34px; border-radius:9px; display:grid; place-items:center;
+  background:var(--accent-soft); color:var(--accent); }
+.clip-file-ic .icon { width:18px; height:18px; }
+.clip-file-main { min-width:0; display:flex; flex-direction:column; gap:2px; }
+.clip-file-main strong { font-size:13px; font-weight:600; max-width:100%;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.clip-file-main small { font-size:11px; color:var(--muted); }
+.clip-fav { color:var(--muted); }
+.clip-fav.on { color:var(--accent); }
 
 /* ---------- 6/8. 片段库与通知多选 ---------- */
 .snip-check,.data-check { width:20px; height:20px; color:var(--muted); flex:none;
@@ -1199,6 +1215,13 @@ select:focus,.text-input:focus { border-color:var(--accent); }
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px; }
 .license-badge { flex:none; font-size:10px; padding:4px 9px; border-radius:999px;
   border:1px solid var(--accent-soft); background:var(--accent-soft); color:var(--accent); }
+/* 关于页「致谢」列表 */
+.ig-hint { padding:2px 18px 10px; font-size:11px; line-height:1.6; color:var(--muted); }
+.ig-list { display:flex; flex-direction:column; gap:2px; padding:0 10px 8px; }
+.ig-row { display:flex; align-items:center; gap:8px; padding:9px 8px; border-radius:10px; }
+.ig-row:hover { background:var(--surface-2); }
+.ig-row strong { display:block; font-size:12px; }
+.ig-row small { display:block; margin-top:3px; font-size:11px; line-height:1.6; color:var(--muted); }
 .version-box { font-size:14px; line-height:1.9; white-space:pre-line; color:var(--text); }
 
 /* 剪切板长文限高：卡片不再随内容无限扩张 */
@@ -2113,3 +2136,81 @@ body.pip-mode #sheet-layer, body.pip-mode #dialog-layer { display:none !importan
 .tool-float-entry { display:flex; justify-content:flex-end; padding:10px 14px 14px; }
 .tool-float-entry .btn { display:inline-flex; align-items:center; gap:6px; }
 .tool-float-entry .btn .icon { width:14px; height:14px; }
+
+/* R276：关于页「检测更新」 */
+.check-update-row { cursor:pointer; }
+.check-update-row .check-update-txt { font-size:11px; color:var(--text-2); }
+.update-check-box { padding:6px 2px; }
+.update-checking { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; padding:18px 0; }
+.update-checking .icon { width:16px; height:16px; animation:upd-spin 1s linear infinite; }
+@keyframes upd-spin { to { transform:rotate(360deg); } }
+.update-cur { margin:6px 0 0; font-size:11px; color:var(--muted); }
+.update-err { font-size:12px; color:var(--danger, #c0392b); line-height:1.6; }
+.update-result { padding:4px 0; }
+.update-tag { display:inline-block; font-size:11px; font-weight:700; color:var(--muted);
+  background:rgba(127,127,127,.12); padding:3px 8px; border-radius:20px; }
+.update-result.has-new .update-tag { color:#fff; background:#2e7cf6; }
+.update-result h3 { margin:10px 0 2px; font-size:17px; }
+.update-date { margin:0 0 10px; font-size:11px; color:var(--muted); }
+.update-notes { font-size:12px; line-height:1.7; color:var(--text-2); white-space:normal;
+  max-height:240px; overflow:auto; padding:10px; border-radius:10px; background:rgba(127,127,127,.08); }
+.update-btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+
+
+/* R276：关于页液态背景（对齐 dev） */
+.about-liquid { position:relative; isolation:isolate; min-height:100%; --about-h:262; --about-fade:1; }
+.about-liquid > *:not(.about-liquid-bg) { position:relative; }
+.about-liquid-bg {
+  position:absolute; top:0; left:-10%; right:-10%; height:460px;
+  pointer-events:none; z-index:-1;
+  /* 书写顺序 = 叠放顺序：淡雾在上、五色渐变在下。雾只给 .36，不再压出浊色。
+     流动只动 background-position，单元素、无 blur，避免大面积重栅格化闪屏。 */
+  background-image:
+    radial-gradient(closest-side at 50% 38%,
+      hsl(calc(var(--about-h) * 1deg) 70% 86% / .36) 0%,
+      transparent 72%),
+    var(--liquid-gradient,
+      linear-gradient(115deg,#1BA9BE,#8B5CF6,#D4890A,#DB3A72,#8E9BAB));
+  background-size:100% 100%, 400% 400%;
+  background-repeat:no-repeat, repeat;
+  background-position:50% 0%, 0% 30%;
+  opacity:calc(.9 * var(--about-fade,1));
+  -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 46%,transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0%,#000 46%,transparent 100%);
+  animation:aboutLiquidFlow 20s ease-in-out infinite alternate; }
+.about-liquid .about-hero { background:transparent; border:0; box-shadow:none; }
+.about-liquid .about-hero .brand-mark {
+  background:hsl(calc(var(--about-h) * 1deg) 76% 97%);
+  color:hsl(calc(var(--about-h) * 1deg) 62% 34%);
+  border:1px solid hsl(calc(var(--about-h) * 1deg) 70% 88%);
+  box-shadow:0 10px 24px hsl(calc(var(--about-h) * 1deg) 62% 55% / .22); }
+.about-liquid .about-hero .brand-mark .icon { color:currentColor; }
+.about-liquid .about-hero > div:not(.brand-mark) { padding-top:10px; }
+.about-liquid .about-hero h2 { color:hsl(calc(var(--about-h) * 1deg) 62% 30%); }
+.about-liquid .about-hero p { color:var(--text-2); opacity:1; margin-top:6px; }
+.about-liquid .about-card { background:color-mix(in srgb,var(--surface) 78%,transparent); }
+[data-theme="dark"] .about-liquid-bg { display:none; }
+[data-theme="dark"] .about-liquid .about-hero {
+  background:transparent; border:0; box-shadow:none; }
+[data-theme="dark"] .about-liquid .about-hero .brand-mark {
+  background:var(--surface-2); color:var(--accent);
+  border:1px solid var(--line); box-shadow:none; }
+[data-theme="dark"] .about-liquid .about-hero h2 { color:var(--text); }
+[data-theme="dark"] .about-liquid .about-hero p { color:var(--text-2); opacity:1; }
+[data-theme="dark"] .about-liquid .about-card { background:var(--surface); }
+
+/* 时光轴日期行：沿用 .tl-rail 的竖轴，圆点由 styles.css 的 .day-label::before 画。
+   点日期行折叠/展开当天，长按在「全部折叠 / 全部展开」之间切换。 */
+/* grouped() 把记录包进了 .tl-day-body，外层 .record-list 的 gap 只作用于日期组，
+   组内记录必须自己排成带间距的纵向流，否则每条记录的边框会贴在一起看起来重叠。 */
+.tl-rail .record-list { gap:0; }
+.tl-day-body { display:flex; flex-direction:column; gap:var(--rec-gap); }
+.tl-day-group { margin-bottom:2px; }
+.tl-day-group.first .day-label { margin-top:0; }
+.day-label.tl-day-fold { cursor:pointer; user-select:none; -webkit-user-select:none;
+  touch-action:pan-y; border-radius:8px; }
+.day-label.tl-day-fold .tl-fold-count { font-size:10px; color:var(--muted);
+  white-space:nowrap; font-weight:500; }
+.tl-day-group.closed .day-label::before { box-sizing:border-box;
+  background:var(--surface); border:2px solid var(--accent); box-shadow:none; }
+.tl-day-body[hidden] { display:none; }

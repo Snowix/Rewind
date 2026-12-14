@@ -10,5 +10,8 @@ public class BootReceiver extends BroadcastReceiver {
     public void onReceive(Context c, Intent i) {
         Prefs.reload(c);
         CleanupScheduler.schedule(c);
+        /* 常驻通知栏与 SyncClipboard 轮询在重启后按设置自行恢复 */
+        try { QuickService.sync(c); } catch (Throwable ignored) { }
+        try { SyncClipboard.configure(c); } catch (Throwable ignored) { }
     }
 }

@@ -1127,6 +1127,13 @@ public final class Prefs {
     }
 
     /* ---------------------------------------------------------- clipboard */
+    /** SyncClipboard 是否同步图片与文件（默认开 —— 关掉就退回只同步纯文字）。 */
+    public static boolean scFiles() { return b("scFiles", true); }
+    /** 历史记录同步 —— 本机每条复制都实时上传（关闭时只在手动同步里推最新一条）。 */
+    public static boolean clipHistorySync() { return b("clipHistorySync", true); }
+    /** 自动下载图片 —— 关闭后远端图片只记文件名与体积，不落盘。 */
+    public static boolean scAutoImage() { return b("scAutoImage", true); }
+
     public static String lastClip(Context c) { return sp(c).getString(K_LAST_CLIP, ""); }
     public static void setLastClip(Context c, String s) {
         sp(c).edit().putString(K_LAST_CLIP, s == null ? "" : s).apply();

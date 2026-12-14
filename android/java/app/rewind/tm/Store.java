@@ -27,7 +27,7 @@ import java.util.Set;
 public final class Store extends SQLiteOpenHelper {
     private static final String TAG = "RewindStore";
     private static final String DB = "rewind.db";
-    private static final int VER = 13;
+    private static final int VER = 14;
     private static final int MAX_ROWS = 20000;
 
     public static final int SOURCE_CAPTURE = 0;
@@ -58,6 +58,15 @@ public final class Store extends SQLiteOpenHelper {
         createAll(db);
         /* 增量同步的三件基础设施。ALTER 必须在建触发器之前，
            否则触发器引用的 uid / rev / ck 列还不存在。 */
+        if (oldV < 14) {
+            for (String col : new String[]{
+                    "kind TEXT DEFAULT 'text'", "name TEXT DEFAULT ''", "size INTEGER DEFAULT 0",
+                    "mime TEXT DEFAULT ''", "thumb TEXT DEFAULT ''", "path TEXT DEFAULT ''",
+                    "remote TEXT DEFAULT ''"}) {
+                try { db.execSQL("ALTER TABLE clips ADD COLUMN " + col); }
+                catch (Exception ignored) { }
+            }
+        }
         if (oldV < 13) {
             for (String t : new String[]{"events", "clips", "snippets", "vault",
                     "notifications", "bookmarks"}) {
@@ -143,7 +152,10 @@ public final class Store extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE IF NOT EXISTS clips ("
                 + "_id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,"
                 + "timestamp INTEGER NOT NULL, pinned INTEGER DEFAULT 0, src TEXT DEFAULT '',"
-                + "grp TEXT DEFAULT '', uid TEXT DEFAULT '', rev INTEGER DEFAULT 0, ck TEXT DEFAULT '')");
+                + "grp TEXT DEFAULT '', uid TEXT DEFAULT '', rev INTEGER DEFAULT 0, ck TEXT DEFAULT '',"
+                + "kind TEXT DEFAULT 'text', name TEXT DEFAULT '', size INTEGER DEFAULT 0,"
+                + "mime TEXT DEFAULT '', thumb TEXT DEFAULT '', path TEXT DEFAULT '',"
+                + " remote TEXT DEFAULT '')");
         db.execSQL("CREATE TABLE IF NOT EXISTS snippets ("
                 + "_id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, grp TEXT DEFAULT '',"
                 + "timestamp INTEGER NOT NULL, sort_order INTEGER DEFAULT 0, "
@@ -363,6 +375,87 @@ public final class Store extends SQLiteOpenHelper {
     }
 
     /* ------------------------------------------------------------- clips */
+
+    /** R274：图片 / 文件类型的剪切板记录 —— 只存预览与路径，不把内容本体塞进库。 */
+    public synchronized long addClipItem(String kind, String text, String name, long size,
+                                         String mime, String thumb, String path) {
+        if (kind == null || kind.trim().isEmpty()) kind = "text";
+        ContentValues v = new ContentValues();
+        v.put("text", text == null ? "" : text);
+        v.put("timestamp", System.currentTimeMillis());
+        v.put("src", "local");
+        v.put("kind", kind);
+        v.put("name", name == null ? "" : name);
+        v.put("size", size);
+        v.put("mime", mime == null ? "" : mime);
+        v.put("thumb", thumb == null ? "" : thumb);
+        v.put("path", path == null ? "" : path);
+        return getWritableDatabase().insert("clips", null, v);
+    }
+
+    /** SyncClipboard 附件记录：remote 保存服务端 dataName，供按名单文件下载。 */
+    public synchronized long addClipItem(String kind, String text, String name, long size,
+                                         String mime, String thumb, String path,
+                                         String src, long ts, String remote) {
+        ContentValues v = new ContentValues();
+        v.put("text", text == null ? "" : text);
+        v.put("timestamp", ts <= 0 ? System.currentTimeMillis() : ts);
+        v.put("kind", kind == null || kind.isEmpty() ? "text" : kind);
+        v.put("name", name == null ? "" : name);
+        v.put("size", size);
+        v.put("mime", mime == null ? "" : mime);
+        v.put("thumb", thumb == null ? "" : thumb);
+        v.put("path", path == null ? "" : path);
+        v.put("src", src == null ? "" : src);
+        v.put("remote", remote == null ? "" : remote);
+        return getWritableDatabase().insert("clips", null, v);
+    }
+
+    /** R241：按 id 取一条完整记录（图片 / 文件的操作要类型、路径与名称）。 */
+    public synchronized JSONObject clipRow(long id) {
+        Cursor c = null;
+        try {
+            c = getReadableDatabase().rawQuery("SELECT _id,text,timestamp,pinned,src,grp,"
+                    + "IFNULL(kind,'text'),IFNULL(name,''),IFNULL(size,0),IFNULL(mime,''),"
+                    + "IFNULL(thumb,''),IFNULL(path,''),IFNULL(remote,'') FROM clips WHERE _id=?"
+                    + " LIMIT 1", new String[]{String.valueOf(id)});
+            if (c != null && c.moveToFirst()) {
+                JSONObject o = new JSONObject();
+                o.put("id", "c" + c.getLong(0));
+                o.put("text", str(c, 1));
+                o.put("ts", c.getLong(2));
+                o.put("pinned", c.getInt(3) == 1);
+                o.put("src", str(c, 4));
+                o.put("group", str(c, 5));
+                String kind = str(c, 6);
+                o.put("kind", kind.isEmpty() ? "text" : kind);
+                o.put("name", str(c, 7));
+                o.put("size", c.getLong(8));
+                o.put("mime", str(c, 9));
+                o.put("thumb", str(c, 10));
+                o.put("path", str(c, 11));
+                o.put("remote", str(c, 12));
+                return o;
+            }
+        } catch (Exception e) { Log.w(TAG, "clipRow: " + e); }
+        finally { if (c != null) c.close(); }
+        return null;
+    }
+
+    /** 手动下载后把落盘路径回填到原记录，避免再次点下载还提示已下载。 */
+    public synchronized void setClipPath(long id, String path, long size) {
+        ContentValues v = new ContentValues();
+        v.put("path", path == null ? "" : path);
+        v.put("size", Math.max(0L, size));
+        getWritableDatabase().update("clips", v, "_id=?", new String[]{String.valueOf(id)});
+    }
+
+    /** 图片下载完成后补一张缩略图，列表里立刻能看到预览。 */
+    public synchronized void setClipThumb(long id, String thumb) {
+        ContentValues v = new ContentValues();
+        v.put("thumb", thumb == null ? "" : thumb);
+        getWritableDatabase().update("clips", v, "_id=?", new String[]{String.valueOf(id)});
+    }
 
     public synchronized long addClip(String text, long ts) {
         if (text == null || text.trim().isEmpty()) return -1L;
@@ -1340,13 +1433,18 @@ public final class Store extends SQLiteOpenHelper {
     private JSONArray readClips(SQLiteDatabase db) {
         JSONArray a = new JSONArray(); Cursor c = null;
         try {
-            c = db.rawQuery("SELECT _id,text,timestamp,pinned,src,grp FROM clips ORDER BY timestamp DESC LIMIT 20000", null);
+            c = db.rawQuery("SELECT _id,text,timestamp,pinned,src,grp,"
+                    + "IFNULL(kind,'text'),IFNULL(name,''),IFNULL(size,0),IFNULL(mime,''),"
+                    + "IFNULL(thumb,''),IFNULL(path,'') FROM clips ORDER BY timestamp DESC LIMIT 20000", null);
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
                 o.put("id", "c" + c.getLong(0)); o.put("text", str(c, 1));
                 o.put("ts", c.getLong(2)); o.put("pinned", c.getInt(3) == 1);
                 o.put("src", str(c, 4));
                 o.put("group", str(c, 5));
+                o.put("kind", str(c, 6)); o.put("name", str(c, 7));
+                o.put("size", c.getLong(8)); o.put("mime", str(c, 9));
+                o.put("thumb", str(c, 10)); o.put("path", str(c, 11));
                 a.put(o);
             }
         } catch (Exception e) { Log.w(TAG, "clips: " + e); }

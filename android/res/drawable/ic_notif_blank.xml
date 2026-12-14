@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 常驻通知栏专用：全透明占位小图标。
+     Android 要求每条通知都必须有 small icon，这里给一个不可见的矢量，
+     状态栏就不会再出现多余的常驻图标，通知仍保留在通知栏里。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M0,0h24v24h-24z"
+        android:fillColor="#00000000" />
+</vector>
